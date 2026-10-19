@@ -387,7 +387,46 @@ mod tests {
         s.tun.enabled = true;
         let text = singbox_config(&vless_node(), &s).unwrap();
         let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["inbounds"][1]["type"], "tun");
+        let has_tun = v["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["type"] == "tun");
+        assert!(has_tun, "TUN 入站缺失: {}", v["inbounds"]);
+    }
+
+    #[test]
+    fn default_lan_port_is_2080() {
+        let s = Settings::default();
+        assert_eq!(s.lan_port, Some(2080));
+
+        let v: Value = serde_json::from_str(&singbox_config(&vless_node(), &s).unwrap()).unwrap();
+        let lan = v["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == "lan-in")
+            .expect("sing-box 缺少 lan-in");
+        assert_eq!(lan["listen"], "0.0.0.0");
+        assert_eq!(lan["listen_port"], 2080);
+
+        let x: Value = serde_json::from_str(&xray_config(&vless_node(), &s).unwrap()).unwrap();
+        let lan = x["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == "lan-socks")
+            .expect("Xray 缺少 lan-socks");
+        assert_eq!(lan["port"], 2080);
+
+        let m: Value = serde_yaml::from_str(&mihomo_config(&vless_node(), &s).unwrap()).unwrap();
+        let lan = m["listeners"]
+            .as_array()
+            .expect("mihomo 缺少 listeners")
+            .iter()
+            .find(|i| i["name"] == "lan-mixed")
+            .expect("mihomo 缺少 lan-mixed");
+        assert_eq!(lan["port"], 2080);
     }
 
     #[test]
@@ -787,6 +826,21 @@ pub fn mihomo_config_chain(
     }
     if let Some(iface) = s.bind_interface.as_deref().filter(|x| !x.is_empty()) {
         root.insert("interface-name".into(), json!(iface));
+    }
+    if let Some(lan_port) = s.lan_port {
+        let mut listener = json!({
+            "name": "lan-mixed",
+            "type": "mixed",
+            "port": lan_port,
+            "listen": "0.0.0.0",
+        });
+        if let (Some(user), Some(pass)) = (
+            s.auth_user.as_deref().filter(|x| !x.is_empty()),
+            s.auth_pass.as_deref().filter(|x| !x.is_empty()),
+        ) {
+            listener["users"] = json!([{ "username": user, "password": pass }]);
+        }
+        root.insert("listeners".into(), json!([listener]));
     }
     root.insert(
         "external-controller".into(),

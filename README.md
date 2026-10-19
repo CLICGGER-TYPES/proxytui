@@ -19,6 +19,8 @@
 - DNS：直连 / 远程 DoH / Bootstrap / 阻止 AAAA / 并行查询 / 乐观缓存 / Fake-IP（TUN+绕过大陆）
 - mihomo：sniffer 流量探测
 - Geo：Xray geoip.dat/geosite.dat 自动下载与定时更新；sing-box rule-set 同步更新
+- 内核自动更新：检测 sing-box / Xray / mihomo 上游 release 版本，一键下载替换（备份 + 校验 + 失败回滚），启动时自动检查
+- 局域网端口默认 `2080`（三内核均监听 `0.0.0.0:2080`，改为留空即关闭）
 - 连接管理：配置校验 → 启动 → 端口探活，失败自动回滚
 - TUI 重启自动接管仍在运行的 core，不中断代理；`R` 手动重启 core
 - 记住上次分组/节点，启动自动恢复（设置页 `a` 开关）
@@ -56,7 +58,7 @@ systemctl --user enable --now proxytui
 # https://github.com/MetaCubeX/mihomo/releases
 ```
 
-把核心放到 `PATH` 中即可，程序自动探测。
+把核心放到 `PATH` 中即可，程序自动探测；之后可用 `proxytui core-update` 或设置页“高级 → 核心更新”升级。
 
 TUN 模式需要 root 或给核心加 capabilities：
 
@@ -79,6 +81,8 @@ proxytui restore <path>  # 恢复数据库
 proxytui export          # 导出分享链接
 proxytui import-v2rayn <guiNDB.db>  # 从 v2rayN 数据库导入（best-effort）
 proxytui geo-update      # 更新 Geo 文件与规则集
+proxytui core-check      # 检查三个内核的上游版本
+proxytui core-update     # 下载并替换到上游最新版（--core xray / --force）
 proxytui daemon          # 无 TUI 常驻
 proxytui service         # 打印 systemd user service
 proxytui selftest proxy  # GNOME 系统代理自检（需 dbus + schema）

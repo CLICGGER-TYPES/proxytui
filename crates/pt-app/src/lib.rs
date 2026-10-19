@@ -1,3 +1,4 @@
+pub mod coreupdate;
 pub mod fetch;
 pub mod geo;
 pub mod proxy;
@@ -7,6 +8,7 @@ pub mod supervisor;
 pub mod tester;
 pub mod traffic;
 
+pub use coreupdate::CoreStatus;
 pub use fetch::{Fetcher, TrafficInfo};
 pub use traffic::ConnInfo;
 pub use proxy::SystemProxy;

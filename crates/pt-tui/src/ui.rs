@@ -1682,6 +1682,37 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                 "更新 Geo".into(),
                 vec![Span::styled("Enter 立即下载", Style::default().fg(BORDER))],
             ),
+            CoreUpdate => {
+                let outdated: Vec<String> = app
+                    .core_status
+                    .iter()
+                    .filter(|s| s.has_update())
+                    .map(|s| {
+                        format!(
+                            "{} {}→{}",
+                            s.kind.binary(),
+                            s.current.clone().unwrap_or_else(|| "?".into()),
+                            s.latest.clone().unwrap_or_default()
+                        )
+                    })
+                    .collect();
+                let (text, color) = if app.core_busy {
+                    ("检查/更新中…".to_string(), ACCENT)
+                } else if !outdated.is_empty() {
+                    (outdated.join("  "), ACCENT)
+                } else if app.core_status.is_empty() {
+                    ("未检测".to_string(), BORDER)
+                } else {
+                    ("均为最新".to_string(), TEXT)
+                };
+                (
+                    "核心更新".into(),
+                    vec![
+                        Span::styled(text, Style::default().fg(color)),
+                        Span::styled("  Enter 检查/更新", Style::default().fg(BORDER)),
+                    ],
+                )
+            }
             LogLevel => (
                 "日志级别".into(),
                 vec![Span::styled(app.settings.log_level.clone(), Style::default().fg(ACCENT)), adj()],

@@ -16,6 +16,9 @@
 | 导出 | `proxytui export` | 至少 1 条链接 |
 | 下载测速 | `proxytui speed` | 输出 MB/s（网络异常时 warn） |
 | GNOME 系统代理 | `dbus-run-session -- proxytui selftest proxy` | `PROXY SELFTEST PASS` |
+| 内核版本检测 | `proxytui core-check` | 三内核各自给出当前版本与上游版本 |
+| 内核自动更新 | `proxytui core-update` | 落后时升级并可执行，已最新时跳过 |
+| 局域网端口 | `proxytui render \| grep lan` | 三内核配置均含 `0.0.0.0:2080` 入站 |
 
 ## 手动
 
@@ -51,6 +54,9 @@
 - [ ] DNS 分类可改启用、直连、远程；三内核 check 通过
 
 ### 设置
+
+- [ ] 高级 → 核心更新：显示当前/上游版本，`Enter` 检查，有更新时 `Enter` 下载替换
+- [ ] 网络 → 局域网端口默认 2080，连接后 `ss -ltn` 见 `0.0.0.0:2080`
 
 - [ ] 分类页：基础/网络/路由/DNS/TUN/测速/高级，`Tab` 切换两栏
 - [ ] TUN 开关/栈/MTU 生效（root 下 `ip link` 出现 tun 设备）

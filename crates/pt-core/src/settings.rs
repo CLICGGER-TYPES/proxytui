@@ -296,7 +296,7 @@ impl Default for Settings {
             domain_strategy: DomainStrategy::AsIs,
             system_proxy_mode: SystemProxyMode::Auto,
             system_proxy_bypass: default_bypass(),
-            lan_port: None,
+            lan_port: Some(2080),
             sniff: false,
             sniff_types: default_sniff_types(),
             route_only: false,

@@ -55,6 +55,17 @@ enum Cmd {
     Export,
     /// 更新 Xray geo 文件和 sing-box 规则集
     GeoUpdate,
+    /// 检查内核（sing-box / Xray / mihomo）上游是否有新版本
+    CoreCheck,
+    /// 下载并替换内核到上游最新版（默认只更新有更新的）
+    CoreUpdate {
+        /// 只更新指定内核: sing-box | xray | mihomo，默认全部
+        #[arg(long)]
+        core: Option<String>,
+        /// 强制重新下载安装，即使本地已是最新
+        #[arg(long)]
+        force: bool,
+    },
     /// 无 TUI 常驻运行（systemd 用）
     Daemon,
     /// 打印 systemd user service 模板
@@ -107,6 +118,8 @@ fn main() -> Result<()> {
         Cmd::Restore { path } => restore(&path),
         Cmd::Export => export(),
         Cmd::GeoUpdate => geo_update(),
+        Cmd::CoreCheck => core_check(),
+        Cmd::CoreUpdate { core, force } => core_update(core.as_deref(), force),
         Cmd::Daemon => daemon(),
         Cmd::Service => service(),
         Cmd::ImportV2rayn { path } => import_v2rayn(&path),
@@ -666,6 +679,52 @@ fn geo_update() -> Result<()> {
     pt_app::ruleset::ensure_cn(&ruleset)?;
     pt_app::ruleset::ensure_ads(&ruleset)?;
     println!("sing-box rule sets: ok");
+    Ok(())
+}
+
+fn core_kind(name: &str) -> Result<CoreKind> {
+    match name {
+        "sing-box" | "singbox" => Ok(CoreKind::SingBox),
+        "xray" => Ok(CoreKind::Xray),
+        "mihomo" => Ok(CoreKind::Mihomo),
+        other => bail!("未知内核: {other}（支持 sing-box | xray | mihomo）"),
+    }
+}
+
+fn core_check() -> Result<()> {
+    let mut any = false;
+    for kind in CoreKind::all() {
+        let status = pt_app::coreupdate::check(*kind);
+        let name = kind.binary();
+        let line = match (&status.current, &status.latest, status.error.as_deref()) {
+            (Some(cur), Some(latest), None) if status.newer => {
+                any = true;
+                format!("[update] {name:<10} {cur} -> {latest}")
+            }
+            (Some(cur), Some(_), None) => format!("[ok]     {name:<10} {cur} 已是最新"),
+            (Some(cur), None, Some(err)) => format!("[warn]   {name:<10} {cur} 检查失败: {err}"),
+            (None, _, Some(err)) => format!("[miss]   {name:<10} {err}"),
+            _ => format!("[warn]   {name:<10} 未知状态"),
+        };
+        println!("{line}");
+    }
+    if !any {
+        println!("没有可用更新");
+    }
+    Ok(())
+}
+
+fn core_update(only: Option<&str>, force: bool) -> Result<()> {
+    let kinds: Vec<CoreKind> = match only {
+        Some(name) => vec![core_kind(name)?],
+        None => CoreKind::all().to_vec(),
+    };
+    for kind in kinds {
+        match pt_app::coreupdate::update(kind, force) {
+            Ok(msg) => println!("[ok]   {msg}"),
+            Err(e) => println!("[fail] {}: {e:#}", kind.binary()),
+        }
+    }
     Ok(())
 }
 

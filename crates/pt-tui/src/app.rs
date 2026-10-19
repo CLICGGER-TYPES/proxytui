@@ -82,6 +82,7 @@ pub enum SettingsField {
     Fragment,
     GeoHours,
     GeoUpdate,
+    CoreUpdate,
     EditConfig,
 }
 
@@ -140,7 +141,7 @@ impl SettingsCategory {
             Self::Dns => &[DnsEnabled, DnsDirect, DnsRemote, DnsBootstrap, DnsBlockAaaa, DnsParallel, DnsServeStale, DnsFakeIp],
             Self::Tun => &[Tun, TunStack, TunMtu],
             Self::Test => &[TestUrl, Concurrency],
-            Self::Advanced => &[LogLevel, Fragment, GeoHours, GeoUpdate, EditConfig],
+            Self::Advanced => &[LogLevel, Fragment, GeoHours, GeoUpdate, CoreUpdate, EditConfig],
         }
     }
 }
@@ -157,6 +158,12 @@ pub enum GroupOp {
 pub struct AutoEvent {
     pub sub_id: Uuid,
     pub result: std::result::Result<pt_app::MergeStats, String>,
+}
+
+/// 内核版本检测/更新的后台结果。
+pub enum CoreEvent {
+    Checked(Vec<pt_app::CoreStatus>),
+    Updated(Vec<(CoreKind, std::result::Result<String, String>)>),
 }
 
 /// 分组过滤：全部订阅 / 某个订阅 / 本地节点
@@ -275,6 +282,9 @@ pub struct App {
     auto_rx: mpsc::Receiver<AutoEvent>,
     auto_inflight: HashSet<Uuid>,
     last_auto_tick: Instant,
+    pub core_status: Vec<pt_app::CoreStatus>,
+    core_rx: Option<mpsc::Receiver<CoreEvent>>,
+    pub core_busy: bool,
 }
 
 impl App {
@@ -402,6 +412,9 @@ impl App {
             auto_rx,
             auto_inflight: HashSet::new(),
             last_auto_tick: Instant::now(),
+            core_status: Vec::new(),
+            core_rx: None,
+            core_busy: false,
         };
         app.history_node = history_node;
         app.history_sub = history_sub;
@@ -410,6 +423,7 @@ impl App {
         app.rebuild_visible();
         app.init_supervisor();
         app.maybe_update_geo(false);
+        app.spawn_core_check();
 
         if let Some(pid) = adopted {
             if let Some(sup) = app.supervisor.as_mut() {
@@ -1345,6 +1359,49 @@ impl App {
         });
     }
 
+    /// 已检测到更新就安装，否则重新检查。
+    pub fn core_update_action(&mut self) {
+        if self.core_busy {
+            self.set_status("内核更新进行中…");
+            return;
+        }
+        if self.core_status.iter().any(|s| s.has_update()) {
+            self.spawn_core_update();
+        } else {
+            self.spawn_core_check();
+        }
+    }
+
+    pub fn spawn_core_check(&mut self) {
+        if self.core_busy {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.core_rx = Some(rx);
+        self.core_busy = true;
+        self.set_status("正在检查内核更新…");
+        std::thread::spawn(move || {
+            let _ = tx.send(CoreEvent::Checked(pt_app::coreupdate::check_all()));
+        });
+    }
+
+    fn spawn_core_update(&mut self) {
+        if self.core_busy {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.core_rx = Some(rx);
+        self.core_busy = true;
+        self.set_status("正在下载内核更新…");
+        std::thread::spawn(move || {
+            let results = pt_app::coreupdate::update_outdated()
+                .into_iter()
+                .map(|(kind, result)| (kind, result.map_err(|e| format!("{e:#}"))))
+                .collect();
+            let _ = tx.send(CoreEvent::Updated(results));
+        });
+    }
+
     fn chain_node(&self, id: Option<Uuid>) -> Option<Node> {
         id.and_then(|id| self.nodes.iter().find(|n| n.id == id && !n.info).cloned())
     }
@@ -1684,6 +1741,7 @@ impl App {
             }
             SettingsField::GeoHours => self.begin_setting_input(SettingsField::GeoHours),
             SettingsField::GeoUpdate => self.maybe_update_geo(true),
+            SettingsField::CoreUpdate => self.core_update_action(),
             SettingsField::Dns => self.open_dns(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
             SettingsField::RouteMode => self.cycle_route_mode(),
@@ -1753,6 +1811,7 @@ impl App {
             }
             SettingsField::GeoHours => self.begin_setting_input(SettingsField::GeoHours),
             SettingsField::GeoUpdate => self.maybe_update_geo(true),
+            SettingsField::CoreUpdate => {}
             SettingsField::Dns => self.open_dns(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
             SettingsField::RouteMode => self.cycle_route_mode(),
@@ -2716,6 +2775,66 @@ impl App {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.geo_inflight = false;
+                }
+            }
+        }
+        if let Some(rx) = self.core_rx.take() {
+            match rx.try_recv() {
+                Ok(CoreEvent::Checked(status)) => {
+                    self.core_busy = false;
+                    let outdated: Vec<String> = status
+                        .iter()
+                        .filter(|s| s.has_update())
+                        .map(|s| {
+                            format!(
+                                "{} {}→{}",
+                                s.kind.binary(),
+                                s.current.clone().unwrap_or_else(|| "?".into()),
+                                s.latest.clone().unwrap_or_default()
+                            )
+                        })
+                        .collect();
+                    let first_error = status
+                        .iter()
+                        .find(|s| s.error.is_some() && s.path.is_some())
+                        .and_then(|s| s.error.clone());
+                    self.core_status = status;
+                    if !outdated.is_empty() {
+                        self.set_status(format!(
+                            "内核有更新: {}（设置→高级 Enter 更新）",
+                            outdated.join("、")
+                        ));
+                    } else if let Some(err) = first_error {
+                        self.set_error(format!("内核检查失败: {err}"));
+                    } else {
+                        self.set_status("内核均为最新");
+                    }
+                }
+                Ok(CoreEvent::Updated(results)) => {
+                    self.core_busy = false;
+                    let ok: Vec<String> = results
+                        .iter()
+                        .filter_map(|(_, r)| r.as_ref().ok().cloned())
+                        .collect();
+                    let fail: Vec<String> = results
+                        .iter()
+                        .filter_map(|(k, r)| {
+                            r.as_ref().err().map(|e| format!("{}: {e}", k.binary()))
+                        })
+                        .collect();
+                    if fail.is_empty() {
+                        self.init_supervisor();
+                        self.set_status(format!("内核已更新: {}", ok.join("; ")));
+                    } else {
+                        self.set_error(format!("内核更新失败: {}", fail.join("; ")));
+                    }
+                    self.spawn_core_check();
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.core_rx = Some(rx);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.core_busy = false;
                 }
             }
         }
