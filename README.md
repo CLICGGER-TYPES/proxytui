@@ -115,6 +115,7 @@ proxytui doctor          # 环境自检
 
 ```bash
 cargo test           # 单元测试
+./scripts/smoke.sh   # 冒烟验收（需已安装三个 core）
 cargo build          # 调试构建
 ```
 
