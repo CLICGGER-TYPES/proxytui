@@ -43,6 +43,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Help => draw_help(frame, app, area),
         Mode::Confirm => draw_confirm(frame, app, area),
         Mode::Settings => draw_settings(frame, app, area),
+        Mode::Routing => draw_routing(frame, app, area),
         Mode::PickGroup => draw_pick_group(frame, app, area),
         Mode::Normal => {}
     }
@@ -537,6 +538,18 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             "",
         ),
         Mode::PickGroup => (&[("j/k", "选择"), ("Enter", "确认"), ("Esc", "取消")], ""),
+        Mode::Routing => (
+            &[
+                ("j/k", "选择"),
+                ("n", "新建"),
+                ("e", "编辑"),
+                ("Space", "启停"),
+                ("J/K", "排序"),
+                ("d", "删除"),
+                ("Esc", "返回"),
+            ],
+            "",
+        ),
         Mode::Confirm => (&[("y", "确认"), ("n", "取消")], ""),
         _ if app.focus == Focus::Groups => (
             &[
@@ -657,6 +670,15 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
             ),
             _ => (" 删除分组 ", label, "分组删除后，节点仍保留在“全部”中"),
         }
+    } else if let Some(idx) = app.pending_rule_delete {
+        let name = app
+            .settings
+            .routing
+            .rules
+            .get(idx)
+            .map(|r| r.name.clone())
+            .unwrap_or_default();
+        (" 删除规则 ", name, "只删除这条路由规则")
     } else {
         let name = app
             .pending_delete
@@ -696,8 +718,112 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
+fn draw_routing(frame: &mut Frame, app: &App, area: Rect) {
+    let area = centered(94, area.height.saturating_sub(4).max(10), area);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(ACCENT))
+        .title(Line::from(vec![
+            Span::styled(" 路由规则 ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!(
+                    "({}) · {} · 绕过大陆{} ",
+                    app.settings.routing.rules.len(),
+                    match app.settings.mode {
+                        pt_core::settings::RouteMode::Rule => "规则",
+                        pt_core::settings::RouteMode::Global => "全局",
+                        pt_core::settings::RouteMode::Direct => "直连",
+                    },
+                    if app.settings.routing.cn_direct { "开" } else { "关" }
+                ),
+                Style::default().fg(MUTED),
+            ),
+        ]))
+        .padding(Padding::horizontal(1));
+
+    if app.settings.routing.rules.is_empty() {
+        frame.render_widget(Clear, area);
+        fill(area, frame);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    "还没有自定义规则",
+                    Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "按 n 新建；规则从上到下匹配，可覆盖“绕过大陆”",
+                    Style::default().fg(BORDER),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "j/k 选择  n 新建  e 编辑  Space 启停  J/K 排序  d 删除  Esc 返回",
+                    Style::default().fg(BORDER),
+                )),
+            ])
+            .block(block),
+            area,
+        );
+        return;
+    }
+
+    let items: Vec<ListItem> = app
+        .settings
+        .routing
+        .rules
+        .iter()
+        .map(|r| {
+            let action = match r.action {
+                pt_core::settings::RouteAction::Direct => ("DIRECT", GREEN),
+                pt_core::settings::RouteAction::Proxy => ("PROXY", ACCENT),
+                pt_core::settings::RouteAction::Block => ("BLOCK", RED),
+            };
+            let mut conds: Vec<String> = Vec::new();
+            if !r.domains.is_empty() {
+                conds.push(format!("host:{}", r.domains.join(",")));
+            }
+            if !r.ip_cidrs.is_empty() {
+                conds.push(format!("ip:{}", r.ip_cidrs.join(",")));
+            }
+            if !r.ports.is_empty() {
+                conds.push(format!("port:{}", r.ports.join(",")));
+            }
+            if let Some(p) = r.process.as_deref().filter(|p| !p.is_empty()) {
+                conds.push(format!("proc:{p}"));
+            }
+            let cond = if conds.is_empty() {
+                "无条件（不生效）".to_string()
+            } else {
+                conds.join("  ")
+            };
+            ListItem::new(Line::from(vec![
+                Span::styled(
+                    if r.enabled { "● " } else { "○ " },
+                    Style::default().fg(if r.enabled { GREEN } else { MUTED }),
+                ),
+                Span::styled(
+                    format!("{:<18}", r.name),
+                    Style::default().fg(TEXT),
+                ),
+                Span::styled(format!("{:<8}", action.0), Style::default().fg(action.1)),
+                Span::styled(cond, Style::default().fg(MUTED)),
+            ]))
+        })
+        .collect();
+
+    frame.render_widget(Clear, area);
+    fill(area, frame);
+    let list = List::new(items)
+        .block(block)
+        .highlight_style(Style::default().bg(SURFACE2))
+        .highlight_symbol("▸ ");
+    let mut state = ListState::default().with_selected(Some(app.routing_cursor));
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
-    let area = centered(76, 16, area);
+    let area = centered(80, 18, area);
 
     let label = |k: &str| Span::styled(format!(" {}", pad_label(k, 12)), Style::default().fg(MUTED));
     let onoff = |b: bool| {
@@ -754,13 +880,34 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
         ],
     ));
     rows.push((
-        "国内直连".into(),
+        "路由模式".into(),
+        vec![
+            Span::styled(
+                match app.settings.mode {
+                    pt_core::settings::RouteMode::Rule => "规则",
+                    pt_core::settings::RouteMode::Global => "全局代理",
+                    pt_core::settings::RouteMode::Direct => "全部直连",
+                },
+                Style::default().fg(ACCENT),
+            ),
+            Span::styled("  ←/→ 切换", Style::default().fg(BORDER)),
+        ],
+    ));
+    rows.push((
+        "绕过大陆".into(),
         vec![
             onoff(app.settings.routing.cn_direct),
+            Span::styled("  ←/→ 切换", Style::default().fg(BORDER)),
+        ],
+    ));
+    rows.push((
+        "自定义规则".into(),
+        vec![
             Span::styled(
-                format!("  {} 条规则", app.settings.routing.rules.len()),
-                Style::default().fg(BORDER),
+                format!("{} 条", app.settings.routing.rules.len()),
+                Style::default().fg(TEXT),
             ),
+            Span::styled("  Enter 管理", Style::default().fg(BORDER)),
         ],
     ));
     let url = if app.settings.test_url.chars().count() > 36 {
@@ -927,6 +1074,14 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         key("m / x", "移动分组 / 移出手动分组"),
         key("d / o", "删除节点 / 按延迟排序"),
         key("/", "搜索节点"),
+        Line::from(""),
+        section("路由页（设置页 → 自定义规则）"),
+        key("j / k / g / G", "选择规则"),
+        key("n / e", "新建 / 编辑规则 JSON"),
+        key("Space", "启用 / 禁用"),
+        key("J / K", "下移 / 上移规则"),
+        key("d", "删除规则"),
+        key("Esc", "返回设置页"),
         Line::from(""),
         section("设置页（, 打开）"),
         key("j / k", "上下选择设置项"),

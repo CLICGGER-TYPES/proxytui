@@ -89,6 +89,24 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.mode == Mode::Routing {
+        match key.code {
+            KeyCode::Esc => app.mode = Mode::Settings,
+            KeyCode::Char('j') | KeyCode::Down => app.routing_down(),
+            KeyCode::Char('k') | KeyCode::Up => app.routing_up(),
+            KeyCode::Char('g') | KeyCode::Home => app.routing_top(),
+            KeyCode::Char('G') | KeyCode::End => app.routing_bottom(),
+            KeyCode::Enter | KeyCode::Char('e') => app.routing_edit(),
+            KeyCode::Char('n') => app.routing_new(),
+            KeyCode::Char('d') => app.routing_delete(),
+            KeyCode::Char(' ') => app.routing_toggle(),
+            KeyCode::Char('J') => app.routing_move(1),
+            KeyCode::Char('K') => app.routing_move(-1),
+            _ => {}
+        }
+        return;
+    }
+
     if app.mode == Mode::Settings {
         match key.code {
             KeyCode::Esc | KeyCode::Char(',') => app.mode = Mode::Normal,

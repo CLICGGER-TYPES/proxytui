@@ -19,6 +19,7 @@ pub enum Mode {
     Help,
     Settings,
     PickGroup,
+    Routing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,13 +38,15 @@ pub enum SettingsField {
     Tun,
     MixedPort,
     ApiPort,
+    RouteMode,
     CnDirect,
+    Rules,
     TestUrl,
     Concurrency,
     EditConfig,
 }
 
-pub const SETTINGS_ITEMS: usize = 10;
+pub const SETTINGS_ITEMS: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupOp {
@@ -75,6 +78,7 @@ pub struct GroupEntry {
 pub enum EditTarget {
     Node(Uuid),
     Settings,
+    Rule(usize),
 }
 
 pub struct TestEvent {
@@ -111,6 +115,8 @@ pub struct App {
     pub help_scroll: u16,
     pub settings_cursor: usize,
     pub settings_field: Option<SettingsField>,
+    pub routing_cursor: usize,
+    pub pending_rule_delete: Option<usize>,
 
     pub mode: Mode,
     pub input_kind: InputKind,
@@ -202,6 +208,8 @@ impl App {
             help_scroll: 0,
             settings_cursor: 0,
             settings_field: None,
+            routing_cursor: 0,
+            pending_rule_delete: None,
             mode: Mode::Normal,
             input_kind: InputKind::Import,
             input: String::new(),
@@ -932,7 +940,20 @@ impl App {
     }
 
     pub fn confirm_delete(&mut self) {
-        self.mode = Mode::Normal;
+        let from_routing = self.pending_rule_delete.is_some();
+        self.mode = if from_routing { Mode::Routing } else { Mode::Normal };
+        if let Some(idx) = self.pending_rule_delete.take() {
+            if idx < self.settings.routing.rules.len() {
+                let name = self.settings.routing.rules.remove(idx).name;
+                if self.routing_cursor >= self.settings.routing.rules.len() {
+                    self.routing_cursor = self.settings.routing.rules.len().saturating_sub(1);
+                }
+                self.save_settings();
+                self.set_status(format!("规则已删除: {name}"));
+            }
+            self.mode = Mode::Routing;
+            return;
+        }
         if let Some(filter) = self.pending_group_delete.take() {
             match filter {
                 GroupFilter::Sub(id) => {
@@ -979,9 +1000,11 @@ impl App {
     }
 
     pub fn cancel_confirm(&mut self) {
+        let from_routing = self.pending_rule_delete.is_some();
         self.pending_delete = None;
         self.pending_group_delete = None;
-        self.mode = Mode::Normal;
+        self.pending_rule_delete = None;
+        self.mode = if from_routing { Mode::Routing } else { Mode::Normal };
     }
 
     pub fn settings_down(&mut self) {
@@ -1010,9 +1033,11 @@ impl App {
             3 => SettingsField::Tun,
             4 => SettingsField::MixedPort,
             5 => SettingsField::ApiPort,
-            6 => SettingsField::CnDirect,
-            7 => SettingsField::TestUrl,
-            8 => SettingsField::Concurrency,
+            6 => SettingsField::RouteMode,
+            7 => SettingsField::CnDirect,
+            8 => SettingsField::Rules,
+            9 => SettingsField::TestUrl,
+            10 => SettingsField::Concurrency,
             _ => SettingsField::EditConfig,
         }
     }
@@ -1025,6 +1050,8 @@ impl App {
             SettingsField::AutoConnect => self.toggle_auto_connect(),
             SettingsField::Tun => self.toggle_tun(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
+            SettingsField::RouteMode => self.cycle_route_mode(),
+            SettingsField::Rules => self.open_routing(),
             SettingsField::MixedPort => self.begin_setting_input(SettingsField::MixedPort),
             SettingsField::ApiPort => self.begin_setting_input(SettingsField::ApiPort),
             SettingsField::TestUrl => self.begin_setting_input(SettingsField::TestUrl),
@@ -1041,6 +1068,8 @@ impl App {
             SettingsField::AutoConnect => self.toggle_auto_connect(),
             SettingsField::Tun => self.toggle_tun(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
+            SettingsField::RouteMode => self.cycle_route_mode(),
+            SettingsField::Rules => {}
             SettingsField::MixedPort => {
                 let v = self.settings.mixed_port as i32 + delta;
                 self.settings.mixed_port = v.clamp(1, 65535) as u16;
@@ -1113,6 +1142,135 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    pub fn cycle_route_mode(&mut self) {
+        self.settings.mode = match self.settings.mode {
+            pt_core::settings::RouteMode::Rule => pt_core::settings::RouteMode::Global,
+            pt_core::settings::RouteMode::Global => pt_core::settings::RouteMode::Direct,
+            pt_core::settings::RouteMode::Direct => pt_core::settings::RouteMode::Rule,
+        };
+        self.save_settings();
+        self.set_status(format!(
+            "路由模式: {}",
+            match self.settings.mode {
+                pt_core::settings::RouteMode::Rule => "规则",
+                pt_core::settings::RouteMode::Global => "全局代理",
+                pt_core::settings::RouteMode::Direct => "全部直连",
+            }
+        ));
+    }
+
+    pub fn open_routing(&mut self) {
+        if self.routing_cursor >= self.settings.routing.rules.len() {
+            self.routing_cursor = self.settings.routing.rules.len().saturating_sub(1);
+        }
+        self.mode = Mode::Routing;
+    }
+
+    pub fn routing_down(&mut self) {
+        if self.routing_cursor + 1 < self.settings.routing.rules.len() {
+            self.routing_cursor += 1;
+        }
+    }
+
+    pub fn routing_up(&mut self) {
+        self.routing_cursor = self.routing_cursor.saturating_sub(1);
+    }
+
+    pub fn routing_top(&mut self) {
+        self.routing_cursor = 0;
+    }
+
+    pub fn routing_bottom(&mut self) {
+        self.routing_cursor = self.settings.routing.rules.len().saturating_sub(1);
+    }
+
+    pub fn routing_toggle(&mut self) {
+        if let Some(rule) = self.settings.routing.rules.get_mut(self.routing_cursor) {
+            rule.enabled = !rule.enabled;
+            let name = rule.name.clone();
+            let enabled = rule.enabled;
+            self.save_settings();
+            self.set_status(format!(
+                "{}: {}",
+                name,
+                if enabled { "已启用" } else { "已禁用" }
+            ));
+        }
+    }
+
+    pub fn routing_new(&mut self) {
+        let idx = self.settings.routing.rules.len();
+        self.settings.routing.rules.push(pt_core::settings::RouteRule {
+            name: format!("规则 {}", idx + 1),
+            enabled: true,
+            action: pt_core::settings::RouteAction::Direct,
+            domains: vec![],
+            ip_cidrs: vec![],
+            ports: vec![],
+            process: None,
+        });
+        self.routing_cursor = idx;
+        self.save_settings();
+        self.pending_edit = Some(EditTarget::Rule(idx));
+        self.set_status("新建规则，编辑后保存");
+    }
+
+    pub fn routing_edit(&mut self) {
+        if self.routing_cursor < self.settings.routing.rules.len() {
+            self.pending_edit = Some(EditTarget::Rule(self.routing_cursor));
+        }
+    }
+
+    pub fn routing_delete(&mut self) {
+        if self.routing_cursor < self.settings.routing.rules.len() {
+            self.pending_rule_delete = Some(self.routing_cursor);
+            self.mode = Mode::Confirm;
+        }
+    }
+
+    pub fn routing_move(&mut self, delta: i32) {
+        let len = self.settings.routing.rules.len();
+        if len < 2 {
+            return;
+        }
+        let target = self.routing_cursor as i32 + delta;
+        if target < 0 || target >= len as i32 {
+            return;
+        }
+        self.settings
+            .routing
+            .rules
+            .swap(self.routing_cursor, target as usize);
+        self.routing_cursor = target as usize;
+        self.save_settings();
+    }
+
+    pub fn apply_rule_edit(&mut self, idx: usize, text: &str) {
+        let mut rule: pt_core::settings::RouteRule = match serde_json::from_str(text) {
+            Ok(r) => r,
+            Err(e) => {
+                self.set_error(format!("规则 JSON 解析失败: {e}"));
+                return;
+            }
+        };
+        if rule.name.trim().is_empty() {
+            rule.name = format!("规则 {}", idx + 1);
+        }
+        if let Some(slot) = self.settings.routing.rules.get_mut(idx) {
+            *slot = rule.clone();
+            self.save_settings();
+            if rule.domains.is_empty()
+                && rule.ip_cidrs.is_empty()
+                && rule.ports.is_empty()
+                && rule.process.as_deref().unwrap_or("").is_empty()
+            {
+                self.set_status(format!("{} 已保存，但没有条件，不会生效", rule.name));
+            } else {
+                self.set_status(format!("规则已保存: {}", rule.name));
+            }
         }
     }
 
@@ -1424,6 +1582,18 @@ impl App {
                 dir.join("settings.json"),
                 serde_json::to_string_pretty(&self.settings)?,
             ),
+            EditTarget::Rule(idx) => {
+                let rule = self
+                    .settings
+                    .routing
+                    .rules
+                    .get(idx)
+                    .context("规则不存在")?;
+                (
+                    dir.join(format!("rule-{idx}.json")),
+                    serde_json::to_string_pretty(rule)?,
+                )
+            }
         };
         std::fs::write(&path, text)?;
         Ok(path)
@@ -1478,6 +1648,7 @@ impl App {
                 }
                 Err(e) => self.set_error(format!("设置 JSON 解析失败: {e}")),
             },
+            EditTarget::Rule(idx) => self.apply_rule_edit(idx, &text),
         }
     }
 }

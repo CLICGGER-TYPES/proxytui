@@ -878,18 +878,6 @@ fn singbox_route(s: &Settings) -> (Vec<Value>, Vec<Value>) {
         && dir.join("geosite-cn.srs").exists()
         && dir.join("geoip-cn.srs").exists();
 
-    if cn_sets {
-        sets.push(json!({
-            "type": "local", "tag": "geosite-cn", "format": "binary",
-            "path": dir.join("geosite-cn.srs").to_string_lossy()
-        }));
-        sets.push(json!({
-            "type": "local", "tag": "geoip-cn", "format": "binary",
-            "path": dir.join("geoip-cn.srs").to_string_lossy()
-        }));
-        rules.push(json!({ "rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct" }));
-    }
-
     if !is_rule_mode(s) {
         return (rules, sets);
     }
@@ -996,6 +984,19 @@ fn singbox_route(s: &Settings) -> (Vec<Value>, Vec<Value>) {
         rules.push(Value::Object(m));
     }
 
+    // 自定义规则优先于“绕过大陆”，允许用户覆盖国内域名/IP 的处理
+    if cn_sets {
+        sets.push(json!({
+            "type": "local", "tag": "geosite-cn", "format": "binary",
+            "path": dir.join("geosite-cn.srs").to_string_lossy()
+        }));
+        sets.push(json!({
+            "type": "local", "tag": "geoip-cn", "format": "binary",
+            "path": dir.join("geoip-cn.srs").to_string_lossy()
+        }));
+        rules.push(json!({ "rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct" }));
+    }
+
     (rules, sets)
 }
 
@@ -1046,15 +1047,6 @@ fn xray_rules(s: &Settings) -> Vec<Value> {
     let mut rules = vec![json!({
         "type": "field", "ip": ["geoip:private"], "outboundTag": "direct"
     })];
-    if s.routing.cn_direct {
-        rules.push(json!({
-            "type": "field", "domain": ["geosite:cn"], "outboundTag": "direct"
-        }));
-        rules.push(json!({
-            "type": "field", "ip": ["geoip:cn"], "outboundTag": "direct"
-        }));
-    }
-
     for r in &s.routing.rules {
         if !r.enabled {
             continue;
@@ -1101,6 +1093,16 @@ fn xray_rules(s: &Settings) -> Vec<Value> {
         m.insert("outboundTag".into(), json!(rule_outbound(r.action)));
         rules.push(Value::Object(m));
     }
+
+    // 自定义规则优先，最后才是绕过大陆
+    if s.routing.cn_direct {
+        rules.push(json!({
+            "type": "field", "domain": ["geosite:cn"], "outboundTag": "direct"
+        }));
+        rules.push(json!({
+            "type": "field", "ip": ["geoip:cn"], "outboundTag": "direct"
+        }));
+    }
     rules
 }
 
@@ -1136,10 +1138,6 @@ fn mihomo_rules(s: &Settings) -> Vec<Value> {
     }
 
     let mut rules: Vec<Value> = vec![json!("GEOIP,PRIVATE,DIRECT")];
-    if s.routing.cn_direct {
-        rules.push(json!("GEOSITE,cn,DIRECT"));
-        rules.push(json!("GEOIP,CN,DIRECT"));
-    }
     for r in &s.routing.rules {
         if !r.enabled {
             continue;
@@ -1180,6 +1178,11 @@ fn mihomo_rules(s: &Settings) -> Vec<Value> {
         if let Some(proc_name) = r.process.as_deref().filter(|x| !x.is_empty()) {
             rules.push(json!(format!("PROCESS-NAME,{proc_name},{action}")));
         }
+    }
+    // 自定义规则优先，最后才是绕过大陆
+    if s.routing.cn_direct {
+        rules.push(json!("GEOSITE,cn,DIRECT"));
+        rules.push(json!("GEOIP,CN,DIRECT"));
     }
     rules.push(json!(format!("MATCH,{}", mihomo_action(s.routing.final_action))));
     rules
