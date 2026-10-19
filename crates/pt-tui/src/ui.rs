@@ -139,6 +139,19 @@ fn draw_progress(frame: &mut Frame, app: &App, area: Rect) {
 // ------------------------------------------------------------------ main
 
 fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
+    // 窄屏降级：先藏详情，再藏分组，避免表格被压成 1 格宽
+    if area.width < 64 {
+        draw_nodes(frame, app, area);
+        return;
+    }
+    if area.width < 100 {
+        let cols = Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(70)])
+            .spacing(1)
+            .split(area);
+        draw_groups(frame, app, cols[0]);
+        draw_nodes(frame, app, cols[1]);
+        return;
+    }
     let cols = Layout::horizontal([
         Constraint::Percentage(24),
         Constraint::Percentage(46),
@@ -195,6 +208,33 @@ fn draw_groups(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
+    if area.width < 34 || area.height < 5 {
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(border_style(app.focus == Focus::Nodes))
+            .title(Line::from(Span::styled(
+                " 节点 ",
+                Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+            )));
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    "窗口太窄",
+                    Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    "请把终端放大到至少 34 列",
+                    Style::default().fg(BORDER),
+                )),
+            ])
+            .alignment(Alignment::Center)
+            .block(block),
+            area,
+        );
+        return;
+    }
+
     if app.visible.is_empty() {
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
