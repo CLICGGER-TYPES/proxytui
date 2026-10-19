@@ -124,13 +124,21 @@ impl App {
             .unwrap_or_else(|| PathBuf::from("."))
             .join("proxytui");
         let store = Store::open(data_dir.join("proxytui.db"))?;
-        let settings = store.settings()?;
+        let mut settings = store.settings()?;
         let nodes = store.nodes()?;
         let subscriptions = store.subscriptions()?;
 
         let cache_dir = dirs::cache_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("proxytui");
+        let ruleset_dir = cache_dir.join("rulesets");
+        settings.ruleset_dir = ruleset_dir.to_string_lossy().to_string();
+        let mut ruleset_error = None;
+        if settings.routing.cn_direct {
+            if let Err(e) = pt_app::ruleset::ensure_cn(&ruleset_dir) {
+                ruleset_error = Some(e.to_string());
+            }
+        }
         let (auto_tx, auto_rx) = mpsc::channel();
         let manual_groups = store.groups()?;
         let mut app = Self {
@@ -179,6 +187,9 @@ impl App {
         app.rebuild_groups();
         app.rebuild_visible();
         app.init_supervisor();
+        if let Some(e) = ruleset_error {
+            app.set_error(format!("CN 规则集下载失败，已跳过国内直连: {e}"));
+        }
         Ok(app)
     }
 
@@ -716,6 +727,27 @@ impl App {
         self.settings.core = all[(idx + 1) % all.len()];
         self.save_settings();
         self.init_supervisor();
+    }
+
+    pub fn toggle_cn_direct(&mut self) {
+        self.settings.routing.cn_direct = !self.settings.routing.cn_direct;
+        if self.settings.routing.cn_direct {
+            let dir = PathBuf::from(&self.settings.ruleset_dir);
+            if let Err(e) = pt_app::ruleset::ensure_cn(&dir) {
+                self.settings.routing.cn_direct = false;
+                self.set_error(format!("CN 规则集不可用: {e}"));
+                return;
+            }
+        }
+        self.save_settings();
+        self.set_status(format!(
+            "国内直连已{}",
+            if self.settings.routing.cn_direct {
+                "开启"
+            } else {
+                "关闭"
+            }
+        ));
     }
 
     pub fn toggle_tun(&mut self) {

@@ -1,5 +1,6 @@
 pub mod fetch;
 pub mod proxy;
+pub mod ruleset;
 pub mod store;
 pub mod supervisor;
 pub mod tester;

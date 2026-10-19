@@ -84,6 +84,18 @@ fn open_store() -> Result<Store> {
     Store::open(data_dir().join("proxytui.db"))
 }
 
+fn settings_with_rulesets(store: &Store) -> Result<pt_core::settings::Settings> {
+    let mut settings = store.settings()?;
+    let dir = dirs::cache_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("proxytui/rulesets");
+    settings.ruleset_dir = dir.to_string_lossy().to_string();
+    if settings.routing.cn_direct {
+        let _ = pt_app::ruleset::ensure_cn(&dir);
+    }
+    Ok(settings)
+}
+
 fn import(source: &str, name: Option<&str>) -> Result<()> {
     let mut store = open_store()?;
 
@@ -191,7 +203,7 @@ fn update(url: Option<&str>) -> Result<()> {
 
 fn test(target: &str, core: Option<&str>) -> Result<()> {
     let store = open_store()?;
-    let mut settings = store.settings()?;
+    let mut settings = settings_with_rulesets(&store)?;
     if let Some(c) = core {
         settings.core = match c {
             "xray" => pt_core::settings::CoreKind::Xray,
@@ -220,7 +232,7 @@ fn test(target: &str, core: Option<&str>) -> Result<()> {
 
 fn render(core: &str, target: Option<&str>) -> Result<()> {
     let store = open_store()?;
-    let mut settings = store.settings()?;
+    let mut settings = settings_with_rulesets(&store)?;
     let nodes = store.nodes()?;
     let node = match target {
         Some(t) => nodes

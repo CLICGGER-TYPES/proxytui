@@ -549,7 +549,7 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
-    let area = centered(64, 11, area);
+    let area = centered(64, 12, area);
     let text = vec![
         Line::from(""),
         Line::from(vec![
@@ -573,6 +573,17 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled(
                 format!("{}  /  API {}", app.settings.mixed_port, app.settings.api_port),
                 Style::default().fg(TEXT),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("国内直连 ", Style::default().fg(MUTED)),
+            Span::styled(
+                if app.settings.routing.cn_direct { "开启" } else { "关闭" },
+                Style::default().fg(if app.settings.routing.cn_direct { GREEN } else { MUTED }),
+            ),
+            Span::styled(
+                format!("   自定义规则 {} 条   g 切换", app.settings.routing.rules.len()),
+                Style::default().fg(BORDER),
             ),
         ]),
         Line::from(vec![

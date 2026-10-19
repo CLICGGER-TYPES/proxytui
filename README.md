@@ -9,6 +9,8 @@
 - 协议：vmess、vless（含 REALITY）、trojan、shadowsocks、hysteria2、tuic、anytls、socks、http、ssh
 - 三种核心：sing-box（默认）、Xray、mihomo，可在设置中切换
 - 分组：全部订阅 / 每个订阅 / 手动分组（新建、重命名、加节点）/ 本地节点
+- 路由：国内域名/IP 直连（sing-box 自动下载 CN rule-set）、自定义域名/IP/端口/进程规则（直连/代理/阻断）
+- DNS：sing-box / Xray 使用直连 + 远程 DoH；mihomo 暂不接管 DNS
 - 连接管理：配置校验 → 启动 → 端口探活，失败自动回滚
 - TUN 模式与系统代理（GNOME）
 - 真实代理测速（临时 core 实例走完整链路）、TCP 批量测速

@@ -71,6 +71,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Esc | KeyCode::Char(',') => app.mode = Mode::Normal,
             KeyCode::Char('c') => app.cycle_core(),
             KeyCode::Char('t') => app.toggle_tun(),
+            KeyCode::Char('g') => app.toggle_cn_direct(),
             KeyCode::Char('e') => app.request_edit(),
             _ => {}
         }

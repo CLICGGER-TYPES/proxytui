@@ -66,8 +66,68 @@ impl Default for TunSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RouteAction {
+    #[default]
+    Proxy,
+    Direct,
+    Block,
+}
+
+impl RouteAction {
+    pub fn outbound(self) -> &'static str {
+        match self {
+            Self::Proxy => "proxy",
+            Self::Direct => "direct",
+            Self::Block => "block",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteRule {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub action: RouteAction,
+    /// 例：example.com、*.google.com、keyword:ads、geosite:cn
+    #[serde(default)]
+    pub domains: Vec<String>,
+    /// 例：10.0.0.0/8、geoip:cn
+    #[serde(default)]
+    pub ip_cidrs: Vec<String>,
+    /// 例：80,443,1000-2000
+    #[serde(default)]
+    pub ports: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutingSettings {
+    /// 预置：国内域名/IP 直连
+    pub cn_direct: bool,
+    /// 未命中规则时的动作
+    pub final_action: RouteAction,
+    #[serde(default)]
+    pub rules: Vec<RouteRule>,
+}
+
+impl Default for RoutingSettings {
+    fn default() -> Self {
+        Self {
+            cn_direct: true,
+            final_action: RouteAction::Proxy,
+            rules: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DnsSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// 远端 DoH，走代理
     pub remote: String,
     /// 直连 DNS
@@ -80,6 +140,7 @@ pub struct DnsSettings {
 impl Default for DnsSettings {
     fn default() -> Self {
         Self {
+            enabled: true,
             remote: "https://1.1.1.1/dns-query".into(),
             direct: "223.5.5.5".into(),
             fake_ip: false,
@@ -100,6 +161,11 @@ pub struct Settings {
     pub allow_lan: bool,
     pub tun: TunSettings,
     pub dns: DnsSettings,
+    #[serde(default)]
+    pub routing: RoutingSettings,
+    /// sing-box 本地 rule-set 目录（运行时注入）
+    #[serde(default)]
+    pub ruleset_dir: String,
     pub log_level: String,
     pub test_url: String,
     /// 测速并发
@@ -118,12 +184,18 @@ impl Default for Settings {
             allow_lan: false,
             tun: TunSettings::default(),
             dns: DnsSettings::default(),
+            routing: RoutingSettings::default(),
+            ruleset_dir: String::new(),
             log_level: "info".into(),
             test_url: "http://cp.cloudflare.com/generate_204".into(),
             test_concurrency: 8,
             fetch_timeout_secs: 20,
         }
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_api_port() -> u16 {

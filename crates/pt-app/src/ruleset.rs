@@ -1,0 +1,74 @@
+use anyhow::{Context, Result, bail};
+use std::path::Path;
+use std::time::Duration;
+
+const FILES: &[(&str, &[&str])] = &[
+    (
+        "geosite-cn.srs",
+        &[
+            "https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-cn.srs",
+            "https://gh-proxy.com/https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
+            "https://ghproxy.net/https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
+            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
+        ],
+    ),
+    (
+        "geoip-cn.srs",
+        &[
+            "https://cdn.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set/geoip-cn.srs",
+            "https://gh-proxy.com/https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
+            "https://ghproxy.net/https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
+            "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
+        ],
+    ),
+];
+
+/// 确保 sing-box 的 CN rule-set 已缓存。返回是否可用。
+pub fn ensure_cn(dir: &Path) -> Result<bool> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("创建 ruleset 目录失败: {}", dir.display()))?;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+
+    for (name, urls) in FILES {
+        let dest = dir.join(name);
+        if dest.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+            continue;
+        }
+        let mut last_err = None;
+        let mut saved = false;
+        for url in *urls {
+            match rt.block_on(download(url)) {
+                Ok(bytes) if !bytes.is_empty() => {
+                    let tmp = dir.join(format!("{name}.tmp"));
+                    std::fs::write(&tmp, &bytes)?;
+                    std::fs::rename(&tmp, &dest)?;
+                    saved = true;
+                    break;
+                }
+                Ok(_) => last_err = Some(format!("{url}: 空响应")),
+                Err(e) => last_err = Some(format!("{url}: {e}")),
+            }
+        }
+        if !saved {
+            bail!(
+                "下载 {name} 失败: {}",
+                last_err.unwrap_or_else(|| "未知错误".into())
+            );
+        }
+    }
+    Ok(true)
+}
+
+async fn download(url: &str) -> Result<Vec<u8>> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(25))
+        .build()?;
+    let resp = client.get(url).send().await?;
+    if !resp.status().is_success() {
+        bail!("HTTP {}", resp.status());
+    }
+    Ok(resp.bytes().await?.to_vec())
+}

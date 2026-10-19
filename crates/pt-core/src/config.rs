@@ -1,4 +1,4 @@
-use crate::settings::{CoreKind, RouteMode, Settings};
+use crate::settings::{CoreKind, RouteAction, RouteMode, Settings};
 use crate::{Error, Node, Protocol, Result, Tls, Transport, TransportKind};
 use serde_json::{Map, Value, json};
 
@@ -31,10 +31,12 @@ pub fn singbox_config(node: &Node, s: &Settings) -> Result<String> {
 
     let final_out = match s.mode {
         RouteMode::Direct => "direct",
-        _ => "proxy",
+        RouteMode::Global => "proxy",
+        RouteMode::Rule => s.routing.final_action.outbound(),
     };
+    let (rules, rule_sets) = singbox_route(s);
 
-    let config = json!({
+    let mut config = json!({
         "log": {
             "level": s.log_level,
             "timestamp": true,
@@ -43,11 +45,10 @@ pub fn singbox_config(node: &Node, s: &Settings) -> Result<String> {
         "outbounds": [
             outbound,
             { "type": "direct", "tag": "direct" },
+            { "type": "block", "tag": "block" },
         ],
         "route": {
-            "rules": [
-                { "ip_is_private": true, "outbound": "direct" },
-            ],
+            "rules": rules,
             "final": final_out,
             "auto_detect_interface": true,
         },
@@ -58,6 +59,14 @@ pub fn singbox_config(node: &Node, s: &Settings) -> Result<String> {
             },
         },
     });
+    if !rule_sets.is_empty() {
+        config["route"]["rule_set"] = Value::Array(rule_sets);
+    }
+    if s.dns.enabled {
+        config["dns"] = singbox_dns(s);
+        // sing-box 1.12+ 要求显式指定默认域名解析器
+        config["route"]["default_domain_resolver"] = json!("local");
+    }
 
     serde_json::to_string_pretty(&config).map_err(Error::Json)
 }
@@ -394,17 +403,9 @@ pub fn xray_config(node: &Node, s: &Settings) -> Result<String> {
         }));
     }
 
-    let rules = match s.mode {
-        RouteMode::Direct => vec![json!({
-            "type": "field", "network": "tcp,udp", "outboundTag": "direct"
-        })],
-        RouteMode::Global => vec![],
-        RouteMode::Rule => vec![json!({
-            "type": "field", "ip": ["geoip:private"], "outboundTag": "direct"
-        })],
-    };
+    let rules = xray_rules(s);
 
-    let config = json!({
+    let mut config = json!({
         "log": { "loglevel": s.log_level },
         "inbounds": inbounds,
         "outbounds": [
@@ -413,10 +414,13 @@ pub fn xray_config(node: &Node, s: &Settings) -> Result<String> {
             { "tag": "block", "protocol": "blackhole" }
         ],
         "routing": {
-            "domainStrategy": "AsIs",
+            "domainStrategy": if s.mode == RouteMode::Rule { "IPIfNonMatch" } else { "AsIs" },
             "rules": rules,
         }
     });
+    if s.dns.enabled {
+        config["dns"] = xray_dns(s);
+    }
 
     serde_json::to_string_pretty(&config).map_err(Error::Json)
 }
@@ -639,13 +643,10 @@ pub fn mihomo_config(node: &Node, s: &Settings) -> Result<String> {
             "proxies": ["proxy", "DIRECT"]
         }]),
     );
-    root.insert(
-        "rules".into(),
-        json!([
-            "GEOIP,PRIVATE,DIRECT",
-            "MATCH,PROXY"
-        ]),
-    );
+    root.insert("rules".into(), Value::Array(mihomo_rules(s)));
+    // mihomo 的 DNS 接管暂不启用：fallback DoH 直连在国内网络不可达，
+    // 关闭后由内核按域名转发给代理端解析，行为更稳定。
+    let _ = s.dns.enabled;
 
     if s.tun.enabled {
         root.insert(
@@ -852,5 +853,371 @@ mod xray_tests {
         assert!(text.contains("mixed-port: 7890"));
         assert!(text.contains("type: vless"));
         assert!(text.contains("public-key"));
+    }
+}
+
+// ================================================================ routing helpers
+
+fn rule_outbound(action: RouteAction) -> &'static str {
+    action.outbound()
+}
+
+fn is_rule_mode(s: &Settings) -> bool {
+    s.mode == RouteMode::Rule
+}
+
+fn split_suffix(d: &str) -> String {
+    d.trim_start_matches("*.").trim_start_matches('.').to_string()
+}
+
+fn singbox_route(s: &Settings) -> (Vec<Value>, Vec<Value>) {
+    let mut rules = vec![json!({ "ip_is_private": true, "outbound": "direct" })];
+    let mut sets: Vec<Value> = Vec::new();
+    let dir = std::path::Path::new(&s.ruleset_dir);
+    let cn_sets = s.routing.cn_direct
+        && dir.join("geosite-cn.srs").exists()
+        && dir.join("geoip-cn.srs").exists();
+
+    if cn_sets {
+        sets.push(json!({
+            "type": "local", "tag": "geosite-cn", "format": "binary",
+            "path": dir.join("geosite-cn.srs").to_string_lossy()
+        }));
+        sets.push(json!({
+            "type": "local", "tag": "geoip-cn", "format": "binary",
+            "path": dir.join("geoip-cn.srs").to_string_lossy()
+        }));
+        rules.push(json!({ "rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct" }));
+    }
+
+    if !is_rule_mode(s) {
+        return (rules, sets);
+    }
+
+    for r in &s.routing.rules {
+        if !r.enabled {
+            continue;
+        }
+        let mut m = Map::new();
+        let mut suffixes = Vec::new();
+        let mut keywords = Vec::new();
+        let mut exact = Vec::new();
+        let mut cidrs = Vec::new();
+        let mut set_tags: Vec<String> = Vec::new();
+
+        for d in &r.domains {
+            let d = d.trim();
+            if d.is_empty() {
+                continue;
+            }
+            if let Some(name) = d.strip_prefix("geosite:") {
+                let tag = format!("geosite-{name}");
+                let path = dir.join(format!("{tag}.srs"));
+                if path.exists() {
+                    if !sets.iter().any(|x| x.get("tag").and_then(|t| t.as_str()) == Some(&tag)) {
+                        sets.push(json!({
+                            "type": "local", "tag": tag, "format": "binary",
+                            "path": path.to_string_lossy()
+                        }));
+                    }
+                    set_tags.push(tag);
+                }
+            } else if let Some(k) = d.strip_prefix("keyword:") {
+                keywords.push(k.to_string());
+            } else if let Some(f) = d.strip_prefix("full:") {
+                exact.push(f.to_string());
+            } else {
+                suffixes.push(split_suffix(d));
+            }
+        }
+
+        for ip in &r.ip_cidrs {
+            let ip = ip.trim();
+            if let Some(name) = ip.strip_prefix("geoip:") {
+                let tag = format!("geoip-{name}");
+                let path = dir.join(format!("{tag}.srs"));
+                if path.exists() {
+                    if !sets.iter().any(|x| x.get("tag").and_then(|t| t.as_str()) == Some(&tag)) {
+                        sets.push(json!({
+                            "type": "local", "tag": tag, "format": "binary",
+                            "path": path.to_string_lossy()
+                        }));
+                    }
+                    set_tags.push(tag);
+                }
+            } else if !ip.is_empty() {
+                cidrs.push(ip.to_string());
+            }
+        }
+
+        if !suffixes.is_empty() {
+            m.insert("domain_suffix".into(), json!(suffixes));
+        }
+        if !keywords.is_empty() {
+            m.insert("domain_keyword".into(), json!(keywords));
+        }
+        if !exact.is_empty() {
+            m.insert("domain".into(), json!(exact));
+        }
+        if !cidrs.is_empty() {
+            m.insert("ip_cidr".into(), json!(cidrs));
+        }
+        if !set_tags.is_empty() {
+            m.insert("rule_set".into(), json!(set_tags));
+        }
+
+        let mut ports: Vec<u16> = Vec::new();
+        let mut ranges: Vec<String> = Vec::new();
+        for p in &r.ports {
+            let p = p.trim();
+            if p.is_empty() {
+                continue;
+            }
+            if let Some((a, b)) = p.split_once('-') {
+                ranges.push(format!("{}:{}", a.trim(), b.trim()));
+            } else if let Ok(n) = p.parse::<u16>() {
+                ports.push(n);
+            }
+        }
+        if !ports.is_empty() {
+            m.insert("port".into(), json!(ports));
+        }
+        if !ranges.is_empty() {
+            m.insert("port_range".into(), json!(ranges));
+        }
+        if let Some(proc_name) = r.process.as_deref().filter(|x| !x.is_empty()) {
+            m.insert("process_name".into(), json!([proc_name]));
+        }
+
+        if m.is_empty() {
+            continue;
+        }
+        m.insert("outbound".into(), json!(rule_outbound(r.action)));
+        rules.push(Value::Object(m));
+    }
+
+    (rules, sets)
+}
+
+fn singbox_dns(s: &Settings) -> Value {
+    let mut servers = Vec::new();
+    if !s.dns.direct.is_empty() {
+        servers.push(dns_server_json(&s.dns.direct, "local", None));
+    }
+    if !s.dns.remote.is_empty() {
+        servers.push(dns_server_json(&s.dns.remote, "remote", Some("proxy")));
+    }
+    json!({
+        "servers": servers,
+        "final": "remote",
+        "strategy": "prefer_ipv4",
+    })
+}
+
+fn dns_server_json(addr: &str, tag: &str, detour: Option<&str>) -> Value {
+    let mut v = if let Some(rest) = addr.strip_prefix("https://") {
+        let (host, path) = match rest.split_once('/') {
+            Some((h, p)) => (h, format!("/{p}")),
+            None => (rest, "/dns-query".to_string()),
+        };
+        json!({ "type": "https", "tag": tag, "server": host, "path": path })
+    } else if let Some(rest) = addr.strip_prefix("tls://") {
+        json!({ "type": "tls", "tag": tag, "server": rest })
+    } else {
+        let host = addr.strip_prefix("udp://").unwrap_or(addr);
+        json!({ "type": "udp", "tag": tag, "server": host })
+    };
+    if let Some(detour) = detour {
+        v["detour"] = json!(detour);
+    }
+    v
+}
+
+fn xray_rules(s: &Settings) -> Vec<Value> {
+    if s.mode == RouteMode::Direct {
+        return vec![json!({
+            "type": "field", "network": "tcp,udp", "outboundTag": "direct"
+        })];
+    }
+    if s.mode == RouteMode::Global {
+        return vec![];
+    }
+
+    let mut rules = vec![json!({
+        "type": "field", "ip": ["geoip:private"], "outboundTag": "direct"
+    })];
+    if s.routing.cn_direct {
+        rules.push(json!({
+            "type": "field", "domain": ["geosite:cn"], "outboundTag": "direct"
+        }));
+        rules.push(json!({
+            "type": "field", "ip": ["geoip:cn"], "outboundTag": "direct"
+        }));
+    }
+
+    for r in &s.routing.rules {
+        if !r.enabled {
+            continue;
+        }
+        let mut m = Map::new();
+        m.insert("type".into(), json!("field"));
+
+        let domains: Vec<String> = r
+            .domains
+            .iter()
+            .filter_map(|d| {
+                let d = d.trim();
+                if d.is_empty() {
+                    return None;
+                }
+                if d.starts_with("geosite:")
+                    || d.starts_with("keyword:")
+                    || d.starts_with("full:")
+                    || d.starts_with("domain:")
+                {
+                    Some(d.to_string())
+                } else if d.starts_with("*.") || d.starts_with('.') {
+                    Some(format!("domain:{}", split_suffix(d)))
+                } else {
+                    Some(format!("domain:{d}"))
+                }
+            })
+            .collect();
+        if !domains.is_empty() {
+            m.insert("domain".into(), json!(domains));
+        }
+        if !r.ip_cidrs.is_empty() {
+            m.insert("ip".into(), json!(r.ip_cidrs));
+        }
+        if !r.ports.is_empty() {
+            m.insert("port".into(), json!(r.ports.join(",")));
+        }
+        if let Some(proc_name) = r.process.as_deref().filter(|x| !x.is_empty()) {
+            m.insert("process".into(), json!([proc_name]));
+        }
+        if m.len() == 1 {
+            continue;
+        }
+        m.insert("outboundTag".into(), json!(rule_outbound(r.action)));
+        rules.push(Value::Object(m));
+    }
+    rules
+}
+
+fn xray_dns(s: &Settings) -> Value {
+    let mut servers = Vec::new();
+    if !s.dns.direct.is_empty() {
+        servers.push(json!({
+            "address": s.dns.direct,
+            "domains": ["geosite:cn"],
+            "expectIPs": ["geoip:cn"]
+        }));
+    }
+    if !s.dns.remote.is_empty() {
+        servers.push(json!(s.dns.remote));
+    }
+    json!({ "servers": servers, "queryStrategy": "UseIP" })
+}
+
+fn mihomo_action(action: RouteAction) -> &'static str {
+    match action {
+        RouteAction::Proxy => "PROXY",
+        RouteAction::Direct => "DIRECT",
+        RouteAction::Block => "REJECT",
+    }
+}
+
+fn mihomo_rules(s: &Settings) -> Vec<Value> {
+    if s.mode == RouteMode::Direct {
+        return vec![json!("MATCH,DIRECT")];
+    }
+    if s.mode == RouteMode::Global {
+        return vec![json!("MATCH,PROXY")];
+    }
+
+    let mut rules: Vec<Value> = vec![json!("GEOIP,PRIVATE,DIRECT")];
+    if s.routing.cn_direct {
+        rules.push(json!("GEOSITE,cn,DIRECT"));
+        rules.push(json!("GEOIP,CN,DIRECT"));
+    }
+    for r in &s.routing.rules {
+        if !r.enabled {
+            continue;
+        }
+        let action = mihomo_action(r.action);
+        for d in &r.domains {
+            let d = d.trim();
+            if d.is_empty() {
+                continue;
+            }
+            if let Some(name) = d.strip_prefix("geosite:") {
+                rules.push(json!(format!("GEOSITE,{name},{action}")));
+            } else if let Some(k) = d.strip_prefix("keyword:") {
+                rules.push(json!(format!("DOMAIN-KEYWORD,{k},{action}")));
+            } else if let Some(f) = d.strip_prefix("full:") {
+                rules.push(json!(format!("DOMAIN,{f},{action}")));
+            } else {
+                rules.push(json!(format!("DOMAIN-SUFFIX,{},{action}", split_suffix(d))));
+            }
+        }
+        for ip in &r.ip_cidrs {
+            let ip = ip.trim();
+            if ip.is_empty() {
+                continue;
+            }
+            if let Some(name) = ip.strip_prefix("geoip:") {
+                rules.push(json!(format!("GEOIP,{},{action}", name.to_uppercase())));
+            } else {
+                rules.push(json!(format!("IP-CIDR,{ip},{action},no-resolve")));
+            }
+        }
+        for p in &r.ports {
+            let p = p.trim();
+            if !p.is_empty() {
+                rules.push(json!(format!("DST-PORT,{p},{action}")));
+            }
+        }
+        if let Some(proc_name) = r.process.as_deref().filter(|x| !x.is_empty()) {
+            rules.push(json!(format!("PROCESS-NAME,{proc_name},{action}")));
+        }
+    }
+    rules.push(json!(format!("MATCH,{}", mihomo_action(s.routing.final_action))));
+    rules
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    #[test]
+    fn custom_rule_maps_to_all_cores() {
+        let mut s = Settings::default();
+        s.routing.cn_direct = false;
+        s.routing.rules.push(crate::settings::RouteRule {
+            name: "ads".into(),
+            enabled: true,
+            action: RouteAction::Block,
+            domains: vec!["keyword:ads".into(), "*.doubleclick.net".into()],
+            ip_cidrs: vec!["10.0.0.0/8".into()],
+            ports: vec!["443".into()],
+            process: None,
+        });
+        let node = crate::link::parse_link(
+            "trojan://pw@example.com:443?sni=example.com#n",
+        )
+        .unwrap()
+        .remove(0);
+
+        let sb: Value = serde_json::from_str(&singbox_config(&node, &s).unwrap()).unwrap();
+        let sb_rules = sb["route"]["rules"].as_array().unwrap();
+        assert!(sb_rules.iter().any(|r| r["domain_keyword"] == json!(["ads"])));
+        assert!(sb_rules.iter().any(|r| r["outbound"] == "block"));
+
+        let xr: Value = serde_json::from_str(&xray_config(&node, &s).unwrap()).unwrap();
+        let xr_rules = xr["routing"]["rules"].as_array().unwrap();
+        assert!(xr_rules.iter().any(|r| r["outboundTag"] == "block"));
+
+        let mh = mihomo_config(&node, &s).unwrap();
+        assert!(mh.contains("DOMAIN-KEYWORD,ads,REJECT"));
     }
 }
