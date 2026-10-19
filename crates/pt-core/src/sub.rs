@@ -31,6 +31,7 @@ pub fn parse_subscription(content: &str) -> Result<ParsedSubscription> {
     if text.starts_with('{') {
         if let Ok(mut sub) = parse_singbox_json(text) {
             sub.format = Some(SubFormat::SingBoxJson);
+            strip_info_nodes(&mut sub);
             if !sub.nodes.is_empty() {
                 return Ok(sub);
             }
@@ -40,6 +41,7 @@ pub fn parse_subscription(content: &str) -> Result<ParsedSubscription> {
     if text.contains("proxies:") || text.contains("proxy-groups:") {
         if let Ok(mut sub) = parse_clash_yaml(text) {
             sub.format = Some(SubFormat::ClashYaml);
+            strip_info_nodes(&mut sub);
             if !sub.nodes.is_empty() {
                 return Ok(sub);
             }
@@ -55,6 +57,7 @@ pub fn parse_subscription(content: &str) -> Result<ParsedSubscription> {
                     ..Default::default()
                 };
                 collect(&mut sub, report);
+                strip_info_nodes(&mut sub);
                 return Ok(sub);
             }
         }
@@ -67,12 +70,41 @@ pub fn parse_subscription(content: &str) -> Result<ParsedSubscription> {
             ..Default::default()
         };
         collect(&mut sub, report);
+        strip_info_nodes(&mut sub);
         return Ok(sub);
     }
 
     Err(Error::InvalidLink(
         "无法识别订阅格式（非 JSON / YAML / Base64 / 链接列表）".into(),
     ))
+}
+
+/// 机场常在订阅里塞“剩余流量 / 套餐到期”等占位节点，导入时忽略。
+pub fn is_info_node(n: &Node) -> bool {
+    const KEYS: &[&str] = &[
+        "剩余流量",
+        "套餐到期",
+        "距离下次重置",
+        "导航页",
+        "到期时间",
+        "过期时间",
+        "流量重置",
+        "重置剩余",
+        "官网",
+        "客服",
+        "邀请注册",
+    ];
+    KEYS.iter().any(|k| n.name.contains(k))
+}
+
+fn strip_info_nodes(sub: &mut ParsedSubscription) {
+    let before = sub.nodes.len();
+    sub.nodes.retain(|n| !is_info_node(n));
+    let removed = before - sub.nodes.len();
+    if removed > 0 {
+        sub.warnings
+            .push(format!("已忽略 {removed} 个订阅信息占位节点"));
+    }
 }
 
 fn collect(sub: &mut ParsedSubscription, report: ParseReport) {
@@ -377,6 +409,15 @@ proxies:
         assert_eq!(n.transport.path.as_deref(), Some("/ws"));
         assert_eq!(n.transport.headers.get("Host").map(String::as_str), Some("cdn.example.com"));
         assert!(n.tls.enabled);
+    }
+
+    #[test]
+    fn strips_info_placeholder_nodes() {
+        let content = "ss://YWVzLTI1Ni1nY206cGFzcw==@1.2.3.4:8388#剩余流量：100 GB\nss://YWVzLTI1Ni1nY206cGFzcw==@1.2.3.4:8389#real-node";
+        let sub = parse_subscription(content).unwrap();
+        assert_eq!(sub.nodes.len(), 1);
+        assert_eq!(sub.nodes[0].name, "real-node");
+        assert!(sub.warnings.iter().any(|w| w.contains("占位节点")));
     }
 
     #[test]

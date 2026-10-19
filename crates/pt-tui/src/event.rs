@@ -9,6 +9,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 app.mode = Mode::Normal;
                 if app.input_kind == InputKind::Search {
                     app.input.clear();
+                    app.search.clear();
                     app.rebuild_visible();
                 }
             }
@@ -19,12 +20,17 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 app.input.clear();
                 match kind {
                     InputKind::Import => app.import(&text),
-                    InputKind::Search => app.rebuild_visible(),
+                    InputKind::Search => {
+                        app.search = text;
+                        app.selected = 0;
+                        app.rebuild_visible();
+                    }
                 }
             }
             KeyCode::Backspace => {
                 app.input.pop();
                 if app.input_kind == InputKind::Search {
+                    app.search = app.input.clone();
                     app.rebuild_visible();
                 }
             }
@@ -35,6 +41,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 } else {
                     app.input.push(c);
                     if app.input_kind == InputKind::Search {
+                        app.search = app.input.clone();
                         app.rebuild_visible();
                     }
                 }

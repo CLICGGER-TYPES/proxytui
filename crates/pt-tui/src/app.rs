@@ -52,6 +52,7 @@ pub struct App {
     pub mode: Mode,
     pub input_kind: InputKind,
     pub input: String,
+    pub search: String,
     pub status: String,
     pub status_error: bool,
     pub latency: HashMap<Uuid, Option<u32>>,
@@ -99,6 +100,7 @@ impl App {
             mode: Mode::Normal,
             input_kind: InputKind::Import,
             input: String::new(),
+            search: String::new(),
             status: "就绪".into(),
             status_error: false,
             latency: HashMap::new(),
@@ -159,11 +161,7 @@ impl App {
     }
 
     pub fn rebuild_visible(&mut self) {
-        let search = if self.mode == Mode::Input && self.input_kind == InputKind::Search {
-            self.input.to_ascii_lowercase()
-        } else {
-            String::new()
-        };
+        let search = self.search.to_ascii_lowercase();
         self.visible = self
             .nodes
             .iter()

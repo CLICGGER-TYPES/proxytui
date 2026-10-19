@@ -754,7 +754,12 @@ fn mihomo_proxy(node: &Node) -> Result<Value> {
     if node.tls.enabled {
         m.insert("tls".into(), json!(true));
         if let Some(sni) = &node.tls.sni {
-            m.insert("servername".into(), json!(sni));
+            // hysteria2 / tuic / anytls 用 sni，其余协议用 servername
+            let key = match node.protocol {
+                Protocol::Hysteria2 | Protocol::Tuic | Protocol::AnyTls => "sni",
+                _ => "servername",
+            };
+            m.insert(key.into(), json!(sni));
         }
         if node.tls.allow_insecure {
             m.insert("skip-cert-verify".into(), json!(true));

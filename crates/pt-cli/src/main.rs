@@ -28,6 +28,11 @@ enum Cmd {
     },
     /// 列出已保存的节点
     List,
+    /// 更新订阅（全部或指定 URL）
+    Update {
+        /// 只更新这个 URL 对应的订阅
+        url: Option<String>,
+    },
     /// 真实代理测速（临时 core 实例）
     Test {
         /// 节点名称或 ID 前缀
@@ -38,9 +43,12 @@ enum Cmd {
     },
     /// 输出当前选中节点的 core 配置（调试用）
     Render {
-        /// sing-box | xray
+        /// sing-box | xray | mihomo
         #[arg(long, default_value = "sing-box")]
         core: String,
+        /// 节点名称或 ID 前缀，默认第一个
+        #[arg(long)]
+        node: Option<String>,
     },
     /// 用 $EDITOR 编辑节点（JSON）
     Edit {
@@ -57,8 +65,9 @@ fn main() -> Result<()> {
         Cmd::Run => pt_tui::run(),
         Cmd::Import { source, name } => import(&source, name.as_deref()),
         Cmd::List => list(),
+        Cmd::Update { url } => update(url.as_deref()),
         Cmd::Test { node, core } => test(&node, core.as_deref()),
-        Cmd::Render { core } => render(&core),
+        Cmd::Render { core, node } => render(&core, node.as_deref()),
         Cmd::Edit { node } => edit(&node),
         Cmd::Doctor => doctor(),
     }
@@ -143,6 +152,42 @@ fn list() -> Result<()> {
     Ok(())
 }
 
+fn update(url: Option<&str>) -> Result<()> {
+    let mut store = open_store()?;
+    let settings = store.settings()?;
+    let subs: Vec<_> = store
+        .subscriptions()?
+        .into_iter()
+        .filter(|s| url.map(|u| s.url == u).unwrap_or(true))
+        .collect();
+    if subs.is_empty() {
+        bail!("没有匹配的订阅");
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let fetcher = Fetcher::new(std::time::Duration::from_secs(
+        settings.fetch_timeout_secs,
+    ))?;
+    for sub in subs {
+        let parsed = rt.block_on(fetcher.fetch_and_parse(&sub.url, sub.user_agent.as_deref()))?;
+        let mut updated = sub.clone();
+        updated.node_count = parsed.nodes.len();
+        updated.last_updated = Some(chrono::Utc::now());
+        updated.last_error = None;
+        store.upsert_subscription(&updated)?;
+        for w in parsed.warnings.iter().take(3) {
+            println!("  ! {w}");
+        }
+        let stats = store.apply_subscription(&updated, parsed.nodes)?;
+        println!(
+            "{}: +{} ~{} 保留{} -{}",
+            updated.name, stats.added, stats.updated, stats.preserved, stats.removed
+        );
+    }
+    Ok(())
+}
+
 fn test(target: &str, core: Option<&str>) -> Result<()> {
     let store = open_store()?;
     let mut settings = store.settings()?;
@@ -167,20 +212,30 @@ fn test(target: &str, core: Option<&str>) -> Result<()> {
     );
     match pt_app::tester::real_test(&node, &settings, settings.core) {
         Ok(ms) => println!("OK {ms} ms"),
-        Err(e) => println!("FAIL {e}"),
+        Err(e) => println!("FAIL {e:#}"),
     }
     Ok(())
 }
 
-fn render(core: &str) -> Result<()> {
+fn render(core: &str, target: Option<&str>) -> Result<()> {
     let store = open_store()?;
     let mut settings = store.settings()?;
     let nodes = store.nodes()?;
-    let node = nodes.first().context("没有节点，请先 import")?;
+    let node = match target {
+        Some(t) => nodes
+            .iter()
+            .find(|n| n.name == t || n.id.to_string().starts_with(t))
+            .with_context(|| format!("找不到节点: {t}"))?,
+        None => nodes.first().context("没有节点，请先 import")?,
+    };
     let config = match core {
         "xray" => {
             settings.core = pt_core::settings::CoreKind::Xray;
             pt_core::config::xray_config(node, &settings)?
+        }
+        "mihomo" => {
+            settings.core = pt_core::settings::CoreKind::Mihomo;
+            pt_core::config::mihomo_config(node, &settings)?
         }
         _ => pt_core::config::singbox_config(node, &settings)?,
     };

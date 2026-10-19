@@ -178,18 +178,24 @@ impl Store {
         incoming: Vec<Node>,
     ) -> Result<MergeStats> {
         let tx = self.conn.transaction()?;
-        let mut existing: HashMap<String, Node> = HashMap::new();
+        // 订阅里可能存在指纹相同的重复节点（例如机场的信息占位节点），
+        // 用 Vec + 索引而不是 HashMap，避免重复项被覆盖后漏删。
+        let mut existing: Vec<Node> = Vec::new();
         {
             let mut stmt = tx.prepare("SELECT data FROM nodes WHERE sub_id = ?1")?;
             let rows = stmt.query_map(params![sub.id.to_string()], |r| r.get::<_, String>(0))?;
             for row in rows {
-                let n: Node = serde_json::from_str(&row?)?;
-                existing.insert(n.fingerprint(), n);
+                existing.push(serde_json::from_str(&row?)?);
             }
+        }
+        let mut index: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, n) in existing.iter().enumerate() {
+            index.entry(n.fingerprint()).or_default().push(i);
         }
 
         let mut stats = MergeStats::default();
         let mut seen: HashSet<String> = HashSet::new();
+        let mut used: HashSet<usize> = HashSet::new();
 
         for mut n in incoming {
             let fp = n.fingerprint();
@@ -199,7 +205,12 @@ impl Store {
                 hash: fp.clone(),
             };
 
-            if let Some(old) = existing.get(&fp) {
+            let matched = index
+                .get(&fp)
+                .and_then(|list| list.iter().copied().find(|i| !used.contains(i)));
+            if let Some(idx) = matched {
+                used.insert(idx);
+                let old = &existing[idx];
                 if !old.overrides.is_empty() {
                     stats.preserved += 1;
                     continue;
@@ -231,8 +242,8 @@ impl Store {
             )?;
         }
 
-        for (fp, old) in existing {
-            if !seen.contains(&fp) && old.overrides.is_empty() {
+        for (i, old) in existing.iter().enumerate() {
+            if !used.contains(&i) && old.overrides.is_empty() {
                 tx.execute("DELETE FROM nodes WHERE id = ?1", params![old.id.to_string()])?;
                 stats.removed += 1;
             }

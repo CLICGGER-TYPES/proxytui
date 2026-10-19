@@ -14,13 +14,28 @@ pub fn free_port() -> Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
+/// 同时占用 n 个空闲端口再统一释放，避免两次分配撞到同一个端口。
+pub fn free_ports(n: usize) -> Result<Vec<u16>> {
+    let mut listeners = Vec::with_capacity(n);
+    for _ in 0..n {
+        listeners.push(TcpListener::bind(("127.0.0.1", 0))?);
+    }
+    Ok(listeners
+        .iter()
+        .filter_map(|l| l.local_addr().ok().map(|a| a.port()))
+        .collect())
+}
+
 /// 用临时 core 实例走一次真实代理请求，返回首字节延迟（毫秒）。
 ///
 /// 每个节点独立进程、独立端口，测试完立即回收，不影响正在运行的连接。
 pub fn real_test(node: &Node, settings: &Settings, core: CoreKind) -> Result<u32> {
-    let port = free_port()?;
+    let ports = free_ports(2)?;
+    let port = ports[0];
     let mut s = settings.clone();
     s.mixed_port = port;
+    // 临时实例必须用独立 API 端口，否则会和主实例抢控制端口
+    s.api_port = ports[1];
     // 测速实例不能接管 TUN
     s.tun.enabled = false;
 

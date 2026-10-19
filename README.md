@@ -5,6 +5,7 @@
 ## 特性
 
 - 订阅导入：URL 订阅、单条分享链接、本地文件；自动识别 base64 / Clash YAML / sing-box JSON / 纯链接列表
+- 自动过滤机场的“剩余流量 / 套餐到期 / 导航页”等信息占位节点
 - 协议：vmess、vless（含 REALITY）、trojan、shadowsocks、hysteria2、tuic、anytls、socks、http、ssh
 - 三种核心：sing-box（默认）、Xray、mihomo，可在设置中切换
 - 分组过滤：全部 / 按订阅 / 本地节点
@@ -50,6 +51,7 @@ proxytui import <url>    # 导入订阅
 proxytui import <file>   # 导入本地文件
 proxytui list            # 列出节点
 proxytui test <name> [--core xray]  # 真实代理测速
+proxytui update [url]    # 更新全部或指定订阅
 proxytui edit <name>     # 用 $EDITOR 编辑节点 JSON
 proxytui doctor          # 环境自检
 ```
