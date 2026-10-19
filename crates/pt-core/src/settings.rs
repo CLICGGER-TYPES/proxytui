@@ -223,6 +223,8 @@ pub struct Settings {
     #[serde(default)]
     pub autostart: bool,
     pub log_level: String,
+    #[serde(default = "default_speed_url")]
+    pub speed_url: String,
     pub test_url: String,
     /// 测速并发
     pub test_concurrency: usize,
@@ -254,11 +256,16 @@ impl Default for Settings {
             geo_update_hours: 0,
             autostart: false,
             log_level: "info".into(),
+            speed_url: "http://speed.cloudflare.com/__down?bytes=10485760".into(),
             test_url: "http://cp.cloudflare.com/generate_204".into(),
             test_concurrency: 8,
             fetch_timeout_secs: 20,
         }
     }
+}
+
+fn default_speed_url() -> String {
+    "http://speed.cloudflare.com/__down?bytes=10485760".into()
 }
 
 fn default_true() -> bool {

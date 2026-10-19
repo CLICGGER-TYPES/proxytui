@@ -20,9 +20,11 @@
 - 记住上次分组/节点，启动自动恢复（设置页 `a` 开关）
 - `o` 按延迟排序，无效值沉底
 - TUN 模式与系统代理（GNOME）
-- 真实代理测速（临时 core 实例走完整链路）、TCP 批量测速
+- 真实代理测速（临时 core 实例走完整链路）、下载测速（MB/s）、批量测速可取消
 - 订阅自动更新（到期后台拉取，不阻塞界面）
 - 状态栏累计流量与活动连接数（sing-box / mihomo 的 clash API）
+- 连接列表：查看活动连接、关闭单条连接
+- 备份/恢复数据库、导出节点分享链接
 - 实时日志
 - 订阅更新保护：编辑过的节点不会被覆盖
 
@@ -61,6 +63,10 @@ proxytui import <file>   # 导入本地文件
 proxytui list            # 列出节点
 proxytui test <name> [--core xray]  # 真实代理测速
 proxytui update [url]    # 更新全部或指定订阅
+proxytui speed <name>    # 下载测速
+proxytui backup <path>   # 备份数据库
+proxytui restore <path>  # 恢复数据库
+proxytui export          # 导出分享链接
 proxytui edit <name>     # 用 $EDITOR 编辑节点 JSON
 proxytui doctor          # 环境自检
 ```
@@ -80,7 +86,9 @@ proxytui doctor          # 环境自检
 | `o` | 按延迟排序 / 恢复 |
 | `i` | 导入链接或订阅 |
 | `/` | 搜索 |
-| `t` / `T` | 测速选中 / 当前分组（节点页） |
+| `t` / `T` | 测速选中 / 当前分组（节点页，Esc 取消） |
+| `S` | 下载测速（节点页） |
+| `c` | 连接列表（节点页，d 关闭选中连接） |
 | `u` | 更新当前订阅 |
 | `d` | 分组页删分组 / 节点页删节点（带确认） |
 | `n` | 新建分组（分组页） |

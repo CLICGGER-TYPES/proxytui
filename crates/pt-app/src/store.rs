@@ -306,6 +306,12 @@ impl Store {
         Ok(())
     }
 
+    /// SQLite 在线备份（包含 WAL 中的数据）。
+    pub fn backup_to(&self, path: &std::path::Path) -> Result<()> {
+        self.conn.execute("VACUUM INTO ?1", params![path.to_string_lossy()])?;
+        Ok(())
+    }
+
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn

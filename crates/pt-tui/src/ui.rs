@@ -47,6 +47,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::SubEdit => draw_sub_edit(frame, app, area),
         Mode::RuleEdit => draw_rule_edit(frame, app, area),
         Mode::DnsEdit => draw_dns_edit(frame, app, area),
+        Mode::Connections => draw_connections(frame, app, area),
         Mode::PickGroup => draw_pick_group(frame, app, area),
         Mode::Normal => {}
     }
@@ -302,6 +303,11 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
                 Style::default().fg(TEXT)
             };
 
+            let speed = app
+                .speed
+                .get(&n.id)
+                .map(|v| format!("{v:.1}M/s"))
+                .unwrap_or_else(|| "--".into());
             let row = Row::new(vec![
                 Cell::from(Span::styled(marker, marker_style)),
                 Cell::from(Span::styled(display_name(&n.name), name_style)),
@@ -310,6 +316,7 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
                     Style::default().fg(protocol_color(n.protocol)),
                 )),
                 Cell::from(Span::styled(lat, lat_style)),
+                Cell::from(Span::styled(speed, Style::default().fg(CYAN))),
             ]);
             if n.info {
                 row.style(Style::default().fg(MUTED))
@@ -319,7 +326,7 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
         })
         .collect();
 
-    let header = Row::new(vec!["", "名称", "协议", "延迟"])
+    let header = Row::new(vec!["", "名称", "协议", "延迟", "速度"])
         .style(Style::default().fg(MUTED).add_modifier(Modifier::BOLD));
 
     let table = Table::new(
@@ -328,6 +335,7 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(1),
             Constraint::Min(10),
             Constraint::Length(9),
+            Constraint::Length(8),
             Constraint::Length(8),
         ],
     )
@@ -541,6 +549,10 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             "",
         ),
         Mode::PickGroup => (&[("j/k", "选择"), ("Enter", "确认"), ("Esc", "取消")], ""),
+        Mode::Connections => (
+            &[("j/k", "选择"), ("d", "关闭连接"), ("Esc", "返回")],
+            "",
+        ),
         Mode::DnsEdit => (
             &[("j/k", "选择"), ("Enter", "编辑/切换"), ("Esc", "返回设置")],
             "",
@@ -594,6 +606,8 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             &[
                 ("Enter", "连接"),
                 ("t/T", "测速"),
+                ("S", "速度"),
+                ("c", "连接"),
                 ("e", "编辑"),
                 ("m", "分组"),
                 ("d", "删除"),
@@ -881,6 +895,66 @@ fn draw_routing(frame: &mut Frame, app: &App, area: Rect) {
         .highlight_style(Style::default().bg(SURFACE2))
         .highlight_symbol("▸ ");
     let mut state = ListState::default().with_selected(Some(app.routing_cursor));
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_connections(frame: &mut Frame, app: &App, area: Rect) {
+    let area = centered(96, area.height.saturating_sub(4).max(8), area);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(ACCENT))
+        .title(Span::styled(
+            format!(" 连接列表 ({}) ", app.connections.len()),
+            Style::default().fg(ACCENT),
+        ))
+        .padding(Padding::horizontal(1));
+
+    if app.connections.is_empty() {
+        frame.render_widget(Clear, area);
+        fill(area, frame);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(""),
+                Line::from(Span::styled("当前没有活动连接", Style::default().fg(MUTED))),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "j/k 选择   d 关闭连接   Esc 返回",
+                    Style::default().fg(BORDER),
+                )),
+            ])
+            .block(block),
+            area,
+        );
+        return;
+    }
+
+    let items: Vec<ListItem> = app
+        .connections
+        .iter()
+        .map(|c| {
+            let host = if c.host.is_empty() {
+                "(IP)"
+            } else {
+                &c.host
+            };
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{:<40}", host), Style::default().fg(TEXT)),
+                Span::styled(format!("{:<14}", c.chains), Style::default().fg(MUTED)),
+                Span::styled(
+                    format!("↑{} ↓{}", fmt_bytes(c.upload), fmt_bytes(c.download)),
+                    Style::default().fg(CYAN),
+                ),
+            ]))
+        })
+        .collect();
+
+    frame.render_widget(Clear, area);
+    fill(area, frame);
+    let list = List::new(items)
+        .block(block)
+        .highlight_style(Style::default().bg(SURFACE2))
+        .highlight_symbol("▸ ");
+    let mut state = ListState::default().with_selected(Some(app.conn_cursor));
     frame.render_stateful_widget(list, area, &mut state);
 }
 
@@ -1462,6 +1536,9 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         key("j / k / g / G", "移动"),
         key("Enter", "连接选中节点"),
         key("t / T", "测速选中 / 当前分组全部"),
+        key("S", "下载测速（MB/s）"),
+        key("c", "连接列表（d 关闭选中连接）"),
+        key("Esc", "测速中按 Esc 取消"),
         key("e", "编辑节点配置"),
         key("m / x", "移动分组 / 移出手动分组"),
         key("d / o", "删除节点 / 按延迟排序"),

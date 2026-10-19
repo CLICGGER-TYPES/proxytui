@@ -41,6 +41,19 @@ enum Cmd {
         #[arg(long)]
         core: Option<String>,
     },
+    /// 下载测速（MB/s）
+    Speed {
+        node: String,
+        #[arg(long)]
+        core: Option<String>,
+    },
+    /// 备份数据库
+    Backup { path: String },
+    /// 从备份恢复数据库（需重启 TUI）
+    Restore { path: String },
+    /// 导出节点分享链接
+    Export,
+
     /// 输出当前选中节点的 core 配置（调试用）
     Render {
         /// sing-box | xray | mihomo
@@ -67,6 +80,10 @@ fn main() -> Result<()> {
         Cmd::List => list(),
         Cmd::Update { url } => update(url.as_deref()),
         Cmd::Test { node, core } => test(&node, core.as_deref()),
+        Cmd::Speed { node, core } => speed(&node, core.as_deref()),
+        Cmd::Backup { path } => backup(&path),
+        Cmd::Restore { path } => restore(&path),
+        Cmd::Export => export(),
         Cmd::Render { core, node } => render(&core, node.as_deref()),
         Cmd::Edit { node } => edit(&node),
         Cmd::Doctor => doctor(),
@@ -227,6 +244,70 @@ fn test(target: &str, core: Option<&str>) -> Result<()> {
         Ok(ms) => println!("OK {ms} ms"),
         Err(e) => println!("FAIL {e:#}"),
     }
+    Ok(())
+}
+
+fn speed(target: &str, core: Option<&str>) -> Result<()> {
+    let store = open_store()?;
+    let mut settings = settings_with_rulesets(&store)?;
+    if let Some(c) = core {
+        settings.core = match c {
+            "xray" => pt_core::settings::CoreKind::Xray,
+            "mihomo" => pt_core::settings::CoreKind::Mihomo,
+            _ => pt_core::settings::CoreKind::SingBox,
+        };
+    }
+    let nodes = store.nodes()?;
+    let node = nodes
+        .iter()
+        .find(|n| n.name == target || n.id.to_string().starts_with(target))
+        .with_context(|| format!("找不到节点: {target}"))?
+        .clone();
+    println!("测速 {} via {} ...", node.name, settings.core.binary());
+    match pt_app::tester::speed_test(&node, &settings, settings.core) {
+        Ok(mbps) => println!("{mbps:.2} MB/s"),
+        Err(e) => println!("FAIL {e:#}"),
+    }
+    Ok(())
+}
+
+fn backup(path: &str) -> Result<()> {
+    let store = open_store()?;
+    let p = std::path::PathBuf::from(path);
+    store.backup_to(&p)?;
+    println!("已备份到 {}", p.display());
+    Ok(())
+}
+
+fn restore(path: &str) -> Result<()> {
+    let src = std::path::PathBuf::from(path);
+    if !src.exists() {
+        bail!("备份文件不存在: {}", src.display());
+    }
+    let db = data_dir().join("proxytui.db");
+    std::fs::create_dir_all(data_dir())?;
+    std::fs::copy(&src, &db)?;
+    let _ = std::fs::remove_file(data_dir().join("proxytui.db-wal"));
+    let _ = std::fs::remove_file(data_dir().join("proxytui.db-shm"));
+    println!("已恢复数据库，请重启 TUI");
+    Ok(())
+}
+
+fn export() -> Result<()> {
+    let store = open_store()?;
+    let nodes = store.nodes()?;
+    let mut missing = 0;
+    for n in nodes {
+        if n.info {
+            continue;
+        }
+        if let Some(link) = n.raw_link.as_deref().filter(|s| !s.is_empty()) {
+            println!("{link}");
+        } else {
+            missing += 1;
+        }
+    }
+    eprintln!("没有原始分享链接的节点: {missing}");
     Ok(())
 }
 

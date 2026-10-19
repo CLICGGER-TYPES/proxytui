@@ -24,6 +24,7 @@ pub enum Mode {
     SubEdit,
     RuleEdit,
     DnsEdit,
+    Connections,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +143,9 @@ pub struct App {
     pub rule_edit_cursor: usize,
     pub rule_field: usize,
     pub dns_cursor: usize,
+    pub connections: Vec<pt_app::ConnInfo>,
+    pub conn_cursor: usize,
+    last_conn_refresh: Instant,
 
     pub mode: Mode,
     pub input_kind: InputKind,
@@ -151,6 +155,9 @@ pub struct App {
     pub status_error: bool,
     pub core_version: String,
     pub latency: HashMap<Uuid, Option<u32>>,
+    pub speed: HashMap<Uuid, f64>,
+    speed_rx: Option<mpsc::Receiver<(Uuid, std::result::Result<f64, String>)>>,
+    test_cancel: Arc<std::sync::atomic::AtomicBool>,
 
     pub running: bool,
     pub active_node: Option<Uuid>,
@@ -247,6 +254,9 @@ impl App {
             rule_edit_cursor: 0,
             rule_field: 0,
             dns_cursor: 0,
+            connections: Vec::new(),
+            conn_cursor: 0,
+            last_conn_refresh: Instant::now(),
             mode: Mode::Normal,
             input_kind: InputKind::Import,
             input: String::new(),
@@ -255,6 +265,9 @@ impl App {
             status_error: false,
             core_version: String::new(),
             latency: HashMap::new(),
+            speed: HashMap::new(),
+            speed_rx: None,
+            test_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             running: false,
             active_node: None,
             focus: Focus::Nodes,
@@ -1134,6 +1147,51 @@ impl App {
         }
     }
 
+    pub fn open_connections(&mut self) {
+        if !matches!(self.settings.core, CoreKind::SingBox | CoreKind::Mihomo) {
+            self.set_error("连接列表仅支持 sing-box / mihomo");
+            return;
+        }
+        if !self.running {
+            self.set_error("先连接一个节点");
+            return;
+        }
+        self.refresh_connections();
+        self.conn_cursor = 0;
+        self.mode = Mode::Connections;
+    }
+
+    pub fn refresh_connections(&mut self) {
+        self.connections =
+            pt_app::traffic::connections(self.settings.api_port).unwrap_or_default();
+        if self.conn_cursor >= self.connections.len() {
+            self.conn_cursor = self.connections.len().saturating_sub(1);
+        }
+        self.last_conn_refresh = Instant::now();
+    }
+
+    pub fn connections_down(&mut self) {
+        if self.conn_cursor + 1 < self.connections.len() {
+            self.conn_cursor += 1;
+        }
+    }
+
+    pub fn connections_up(&mut self) {
+        self.conn_cursor = self.conn_cursor.saturating_sub(1);
+    }
+
+    pub fn close_selected_connection(&mut self) {
+        let Some(c) = self.connections.get(self.conn_cursor).cloned() else {
+            return;
+        };
+        if pt_app::traffic::close_connection(self.settings.api_port, &c.id) {
+            self.set_status(format!("已关闭连接: {}", c.host));
+            self.refresh_connections();
+        } else {
+            self.set_error("关闭连接失败");
+        }
+    }
+
     pub fn open_dns(&mut self) {
         self.dns_cursor = 0;
         self.mode = Mode::DnsEdit;
@@ -1929,6 +1987,38 @@ impl App {
         ));
     }
 
+    pub fn cancel_tests(&mut self) {
+        if !self.testing {
+            return;
+        }
+        self.test_cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.test_rx = None;
+        self.testing = false;
+        self.pending_fastest = false;
+        self.set_status("测速已取消");
+    }
+
+    pub fn speed_test_selected(&mut self) {
+        let Some(node) = self.selected_node().cloned() else {
+            return;
+        };
+        if node.info {
+            self.set_error("订阅信息条目不能测速");
+            return;
+        }
+        let settings = self.settings.clone();
+        let core = self.core_for_node(&node);
+        let (tx, rx) = mpsc::channel();
+        self.speed_rx = Some(rx);
+        self.set_status(format!("下载测速: {}…", node.name));
+        std::thread::spawn(move || {
+            let result = pt_app::tester::speed_test(&node, &settings, core)
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send((node.id, result));
+        });
+    }
+
     /// 单个节点真实测速（后台执行，不阻塞界面）。
     pub fn test_selected(&mut self) {
         // 光标落在订阅信息条目上时，自动跳到最近的真实节点
@@ -1972,6 +2062,8 @@ impl App {
             .collect();
         let (tx, rx) = mpsc::channel();
         self.test_rx = Some(rx);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.test_cancel = cancel.clone();
         self.testing = true;
         self.test_done = 0;
         self.test_total = total;
@@ -1983,8 +2075,12 @@ impl App {
             let tx = tx.clone();
             let settings = settings.clone();
             let sub_cores = sub_cores.clone();
+            let cancel = cancel.clone();
             std::thread::spawn(move || {
                 loop {
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
                     let next = queue.lock().ok().and_then(|mut q| q.next());
                     let Some(node) = next else { break };
                     let core = match &node.source {
@@ -2047,6 +2143,29 @@ impl App {
             } else {
                 self.set_status(format!("测速中 {}/{}", self.test_done, self.test_total));
             }
+        }
+
+        let speed_events: Vec<(Uuid, std::result::Result<f64, String>)> = match &self.speed_rx {
+            Some(rx) => rx.try_iter().collect(),
+            None => Vec::new(),
+        };
+        if !speed_events.is_empty() {
+            self.speed_rx = None;
+            for (id, result) in speed_events {
+                match result {
+                    Ok(mbps) => {
+                        self.speed.insert(id, mbps);
+                        self.set_status(format!("下载速度: {mbps:.2} MB/s"));
+                    }
+                    Err(e) => self.set_error(format!("下载测速失败: {e}")),
+                }
+            }
+        }
+
+        if self.mode == Mode::Connections
+            && self.last_conn_refresh.elapsed() >= Duration::from_secs(1)
+        {
+            self.refresh_connections();
         }
 
         while let Ok(ev) = self.auto_rx.try_recv() {

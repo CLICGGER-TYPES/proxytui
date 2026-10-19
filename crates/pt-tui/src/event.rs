@@ -122,6 +122,17 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.mode == Mode::Connections {
+        match key.code {
+            KeyCode::Esc => app.mode = Mode::Normal,
+            KeyCode::Char('j') | KeyCode::Down => app.connections_down(),
+            KeyCode::Char('k') | KeyCode::Up => app.connections_up(),
+            KeyCode::Char('d') | KeyCode::Char('x') => app.close_selected_connection(),
+            _ => {}
+        }
+        return;
+    }
+
     if app.mode == Mode::DnsEdit {
         match key.code {
             KeyCode::Esc => app.close_dns(),
@@ -289,6 +300,17 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         // 节点页按键
         KeyCode::Char('t') if !groups_focus => app.test_selected(),
         KeyCode::Char('T') if !groups_focus => app.test_all(),
+        KeyCode::Char('S') if !groups_focus => app.speed_test_selected(),
+        KeyCode::Char('c') if !groups_focus => app.open_connections(),
+        KeyCode::Esc => {
+            if app.testing {
+                app.cancel_tests();
+            } else if !app.search.is_empty() {
+                app.search.clear();
+                app.rebuild_visible();
+                app.set_status("已清除搜索");
+            }
+        }
         KeyCode::Char('e') if !groups_focus => app.request_edit(),
         KeyCode::Char('m') if !groups_focus => app.start_move(),
         KeyCode::Char('x') if !groups_focus => app.remove_selected_from_group(),

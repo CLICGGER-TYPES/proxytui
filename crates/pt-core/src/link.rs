@@ -56,6 +56,8 @@ pub fn parse_link(input: &str) -> Result<Vec<Node>> {
         "ssh" => parse_ssh(line)?,
         other => return Err(Error::UnsupportedProtocol(other.to_string())),
     };
+    let mut node = node;
+    node.raw_link = Some(line.to_string());
     Ok(vec![node])
 }
 

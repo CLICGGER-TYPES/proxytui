@@ -7,6 +7,7 @@ pub mod tester;
 pub mod traffic;
 
 pub use fetch::{Fetcher, TrafficInfo};
+pub use traffic::ConnInfo;
 pub use proxy::SystemProxy;
 pub use store::{MergeStats, Store};
 pub use supervisor::{CoreSpec, Supervisor};

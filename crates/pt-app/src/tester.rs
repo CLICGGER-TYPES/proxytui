@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use pt_core::Node;
 use pt_core::settings::{CoreKind, Settings};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 use url::Url;
@@ -73,6 +73,87 @@ pub fn real_test(node: &Node, settings: &Settings, core: CoreKind) -> Result<u32
     sup.stop().ok();
     std::fs::remove_dir_all(&dir).ok();
     result
+}
+
+/// 通过临时 core 实例下载测速，返回 MB/s。
+pub fn speed_test(node: &Node, settings: &Settings, core: CoreKind) -> Result<f64> {
+    let ports = free_ports(2)?;
+    let port = ports[0];
+    let mut s = settings.clone();
+    s.mixed_port = port;
+    s.api_port = ports[1];
+    s.tun.enabled = false;
+
+    let config = match core {
+        CoreKind::SingBox => pt_core::config::singbox_config(node, &s)?,
+        CoreKind::Xray => pt_core::config::xray_config(node, &s)?,
+        CoreKind::Mihomo => pt_core::config::mihomo_config(node, &s)?,
+    };
+    let dir = std::env::temp_dir().join(format!("proxytui-speed-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir)?;
+    let spec = CoreSpec::detect(core)?;
+    let mut sup = Supervisor::new(spec, &dir);
+
+    let result = (|| -> Result<f64> {
+        sup.write_and_check(&config)?;
+        sup.start()?;
+        if !sup.wait_ready(port, Duration::from_secs(6)) {
+            bail!("测速 core 未就绪");
+        }
+        let http_port = match core {
+            CoreKind::Xray => port + 1,
+            _ => port,
+        };
+        proxy_download(http_port, &settings.speed_url, Duration::from_secs(6))
+    })();
+    sup.stop().ok();
+    std::fs::remove_dir_all(&dir).ok();
+    result
+}
+
+fn proxy_download(proxy_port: u16, url: &str, timeout: Duration) -> Result<f64> {
+    let u = Url::parse(url).with_context(|| format!("无效的测速 URL: {url}"))?;
+    if u.scheme() != "http" {
+        bail!("下载测速 URL 仅支持 http://");
+    }
+    let host = u.host_str().context("测速 URL 缺少主机名")?;
+    let port = u.port_or_known_default().context("测速 URL 缺少端口")?;
+    let path = match u.query() {
+        Some(q) => format!("{}?{q}", u.path()),
+        None => u.path().to_string(),
+    };
+    let path = if path.is_empty() { "/".to_string() } else { path };
+
+    let addr: std::net::SocketAddr = (Ipv4Addr::LOCALHOST, proxy_port).into();
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .with_context(|| format!("连接本地代理 127.0.0.1:{proxy_port} 失败"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(timeout))?;
+    let request = format!(
+        "GET http://{host}:{port}{path} HTTP/1.1\r\nHost: {host}\r\nProxy-Connection: close\r\nUser-Agent: proxytui\r\n\r\n"
+    );
+    let start = Instant::now();
+    stream.write_all(request.as_bytes())?;
+    stream.flush()?;
+
+    let mut buf = [0u8; 16384];
+    let mut total: u64 = 0;
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => total += n as u64,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut => break,
+            Err(e) => return Err(e).context("下载失败"),
+        }
+    }
+    if total < 4096 {
+        bail!("测速下载无有效响应");
+    }
+    let secs = start.elapsed().as_secs_f64().max(0.001);
+    Ok(total as f64 / 1_000_000.0 / secs)
 }
 
 /// 通过本地 HTTP 代理探测 URL，返回发出请求到收到响应首行的耗时。
