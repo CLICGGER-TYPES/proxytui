@@ -11,20 +11,36 @@ use std::time::Duration;
 pub fn run() -> Result<()> {
     let mut app = App::new()?;
     let mut terminal = ratatui::init();
-    let result = run_loop(&mut terminal, &mut app);
-    ratatui::restore();
-    result
-}
 
-fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
     loop {
-        terminal.draw(|frame| ui::draw(frame, app))?;
+        terminal.draw(|frame| ui::draw(frame, &mut app))?;
 
         if term_event::poll(Duration::from_millis(200))? {
             if let Event::Key(key) = term_event::read()? {
                 if key.kind == KeyEventKind::Press {
-                    event::handle_key(app, key);
+                    event::handle_key(&mut app, key);
                 }
+            }
+        }
+
+        if let Some(target) = app.pending_edit.take() {
+            match app.prepare_edit(target) {
+                Ok(path) => {
+                    ratatui::restore();
+                    let editor = std::env::var("VISUAL")
+                        .or_else(|_| std::env::var("EDITOR"))
+                        .unwrap_or_else(|_| "vi".into());
+                    let status = std::process::Command::new(&editor).arg(&path).status();
+                    terminal = ratatui::init();
+                    match status {
+                        Ok(st) if st.success() => app.finish_edit(target, &path),
+                        _ => {
+                            std::fs::remove_file(&path).ok();
+                            app.set_error("编辑器退出异常，未保存");
+                        }
+                    }
+                }
+                Err(e) => app.set_error(format!("准备编辑失败: {e}")),
             }
         }
 
@@ -35,5 +51,6 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()
             break;
         }
     }
+    ratatui::restore();
     Ok(())
 }

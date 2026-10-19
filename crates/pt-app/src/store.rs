@@ -137,10 +137,11 @@ impl Store {
             .conn
             .prepare("SELECT data FROM subscriptions ORDER BY updated_at DESC")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-        let mut out = Vec::new();
+        let mut out: Vec<Subscription> = Vec::new();
         for row in rows {
             out.push(serde_json::from_str(&row?)?);
         }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
     }
 
@@ -256,12 +257,13 @@ impl Store {
     // ------------------------------------------------------------ groups
 
     pub fn groups(&self) -> Result<Vec<Group>> {
-        let mut stmt = self.conn.prepare("SELECT data FROM groups ORDER BY name")?;
+        let mut stmt = self.conn.prepare("SELECT data FROM groups ORDER BY updated_at DESC")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-        let mut out = Vec::new();
+        let mut out: Vec<Group> = Vec::new();
         for row in rows {
             out.push(serde_json::from_str(&row?)?);
         }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
     }
 

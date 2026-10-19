@@ -1,5 +1,4 @@
-use crate::app::{App, Focus, InputKind, Mode};
-use pt_core::NodeSource;
+use crate::app::{App, Focus, GroupOp, InputKind, Mode};
 use ratatui::prelude::*;
 use ratatui::widgets::*;
 
@@ -94,17 +93,14 @@ fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_groups(frame: &mut Frame, app: &App, area: Rect) {
-    let mut items = vec![Line::from(format!("全部节点 ({})", app.nodes.len()))];
-    for sub in &app.subscriptions {
-        let mark = if app.group_filter == Some(sub.id) { "● " } else { "  " };
-        items.push(Line::from(format!("{mark}{} ({})", sub.name, sub.node_count)));
-    }
-    let local = app
-        .nodes
+    let items: Vec<Line> = app
+        .groups
         .iter()
-        .filter(|n| matches!(n.source, NodeSource::Local))
-        .count();
-    items.push(Line::from(format!("本地节点 ({local})")));
+        .map(|g| {
+            let mark = if g.filter == app.group_filter { "● " } else { "  " };
+            Line::from(format!("{mark}{} ({})", g.label, g.count))
+        })
+        .collect();
 
     let blocked = Block::bordered()
         .title(" 分组 ")
@@ -164,7 +160,11 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
     )
     .block(
         Block::bordered()
-            .title(format!(" 节点 [{}] ", app.visible.len()))
+            .title(format!(
+                " {} [{}] ",
+                app.current_group_label(),
+                app.visible.len()
+            ))
             .border_style(border_style(app.focus == Focus::Nodes)),
     )
     .row_highlight_style(Style::default().bg(SEL_BG).add_modifier(Modifier::BOLD))
@@ -275,7 +275,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let hint = match app.mode {
         Mode::Input => "Enter 确认  Esc 取消",
         Mode::Help => "任意键关闭帮助",
-        _ => "j/k 移动  Enter 连接  i 导入  t 测速  u 更新订阅  d 删除  , 设置  / 搜索  ? 帮助  q 退出",
+        _ => "j/k 移动  Enter 连接  t 测速  T 全部测速  i 导入  e 编辑  n 新组  r 改名  , 设置  / 搜索  ? 帮助  q 退出",
     };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(hint, Style::default().fg(DIM)))),
@@ -285,12 +285,23 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 
 fn draw_input(frame: &mut Frame, app: &App) {
     let area = centered_rect(70, 3, frame.area());
-    let title = match app.input_kind {
-        InputKind::Import => " 导入链接 / 订阅 URL ",
-        InputKind::Search => " 搜索 ",
+    let (title, placeholder) = match app.input_kind {
+        InputKind::Import => (
+            " 导入链接 / 订阅 URL ",
+            "粘贴 vless:// / vmess:// / ss:// / trojan:// 或 https:// 订阅",
+        ),
+        InputKind::Search => (" 搜索 ", "输入节点名称或服务器关键字"),
+        InputKind::GroupName => (
+            if app.group_op == Some(GroupOp::Create) {
+                " 新建分组 "
+            } else {
+                " 重命名分组 "
+            },
+            "输入分组名称",
+        ),
     };
     let value = if app.input.is_empty() {
-        Span::styled("粘贴 vless:// / vmess:// / ss:// / trojan:// 或 https:// 订阅", Style::default().fg(DIM))
+        Span::styled(placeholder, Style::default().fg(DIM))
     } else {
         Span::raw(app.input.clone())
     };
@@ -310,14 +321,18 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         Line::from("j / k / ↑ ↓   移动"),
         Line::from("gg / G        顶部 / 底部"),
         Line::from("Enter         连接选中节点"),
+        Line::from("e             编辑节点配置（$EDITOR）"),
         Line::from("s             断开"),
         Line::from("i             导入链接或订阅"),
         Line::from("/             搜索"),
-        Line::from("t             测试选中节点"),
-        Line::from("T             测试当前列表"),
+        Line::from("t             真实测速选中节点"),
+        Line::from("T             真实测速当前分组全部"),
         Line::from("u             更新当前订阅"),
         Line::from("d             删除选中节点"),
+        Line::from("n / r         新建分组 / 重命名当前分组"),
+        Line::from("a / x         加入 / 移出当前手动分组"),
         Line::from("Tab           切换焦点"),
+        Line::from(",             设置（core / TUN / 配置文件）"),
         Line::from("L             显示/隐藏日志"),
         Line::from("q             退出"),
     ];
@@ -380,9 +395,23 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
         Line::from(vec![
             Span::styled("端口   ", Style::default().fg(DIM)),
             Span::raw(app.settings.mixed_port.to_string()),
+            Span::styled(
+                format!("   API {}", app.settings.api_port),
+                Style::default().fg(DIM),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("测速   ", Style::default().fg(DIM)),
+            Span::raw(format!(
+                "{}  并发 {}",
+                app.settings.test_url, app.settings.test_concurrency
+            )),
         ]),
         Line::from(""),
-        Line::from(Span::styled("Esc 关闭", Style::default().fg(DIM))),
+        Line::from(Span::styled(
+            "e 编辑配置文件   Esc 关闭",
+            Style::default().fg(DIM),
+        )),
     ];
     frame.render_widget(Clear, area);
     frame.render_widget(

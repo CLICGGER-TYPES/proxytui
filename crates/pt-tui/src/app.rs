@@ -3,10 +3,10 @@ use pt_app::{CoreSpec, Fetcher, Store, Supervisor, SystemProxy};
 use pt_core::config::singbox_config;
 use pt_core::link::parse_link;
 use pt_core::settings::{CoreKind, Settings};
-use pt_core::{Node, Protocol, Subscription};
+use pt_core::{Group, GroupKind, Node, Protocol, Subscription};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -23,11 +23,45 @@ pub enum Mode {
 pub enum InputKind {
     Import,
     Search,
+    GroupName,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupOp {
+    Create,
+    Rename,
 }
 
 pub struct AutoEvent {
     pub sub_id: Uuid,
     pub result: std::result::Result<pt_app::MergeStats, String>,
+}
+
+/// 分组过滤：全部订阅 / 某个订阅 / 本地节点
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupFilter {
+    AllSubs,
+    Sub(Uuid),
+    Manual(Uuid),
+    Local,
+}
+
+#[derive(Debug, Clone)]
+pub struct GroupEntry {
+    pub label: String,
+    pub filter: GroupFilter,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditTarget {
+    Node(Uuid),
+    Settings,
+}
+
+pub struct TestEvent {
+    pub node_id: Uuid,
+    pub result: std::result::Result<u32, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,9 +79,14 @@ pub struct App {
     pub nodes: Vec<Node>,
     pub visible: Vec<usize>,
     pub selected: usize,
-    pub group_filter: Option<Uuid>,
+    pub groups: Vec<GroupEntry>,
+    pub group_filter: GroupFilter,
     pub group_cursor: usize,
     pub subscriptions: Vec<Subscription>,
+    pub manual_groups: Vec<Group>,
+    pub group_op: Option<GroupOp>,
+    /// 最近一次选中的手动分组，按 a 时作为加入目标
+    pub target_group: Option<Uuid>,
 
     pub mode: Mode,
     pub input_kind: InputKind,
@@ -65,6 +104,12 @@ pub struct App {
     pub proxy: SystemProxy,
     pub pending_delete: Option<Uuid>,
     pub traffic: Option<pt_app::traffic::Traffic>,
+    pub testing: bool,
+    pub test_done: usize,
+    pub test_total: usize,
+    pub test_ok: usize,
+    test_rx: Option<mpsc::Receiver<TestEvent>>,
+    pub pending_edit: Option<EditTarget>,
     last_traffic_poll: Instant,
     auto_tx: mpsc::Sender<AutoEvent>,
     auto_rx: mpsc::Receiver<AutoEvent>,
@@ -86,6 +131,7 @@ impl App {
             .unwrap_or_else(|| PathBuf::from("."))
             .join("proxytui");
         let (auto_tx, auto_rx) = mpsc::channel();
+        let manual_groups = store.groups()?;
         let mut app = Self {
             store,
             supervisor: None,
@@ -94,9 +140,13 @@ impl App {
             visible: (0..nodes.len()).collect(),
             nodes,
             selected: 0,
-            group_filter: None,
+            groups: Vec::new(),
+            group_filter: GroupFilter::AllSubs,
             group_cursor: 0,
             subscriptions,
+            manual_groups,
+            group_op: None,
+            target_group: None,
             mode: Mode::Normal,
             input_kind: InputKind::Import,
             input: String::new(),
@@ -112,12 +162,19 @@ impl App {
             proxy: SystemProxy::new(cache_dir),
             pending_delete: None,
             traffic: None,
+            testing: false,
+            test_done: 0,
+            test_total: 0,
+            test_ok: 0,
+            test_rx: None,
+            pending_edit: None,
             last_traffic_poll: Instant::now(),
             auto_tx,
             auto_rx,
             auto_inflight: HashSet::new(),
             last_auto_tick: Instant::now(),
         };
+        app.rebuild_groups();
         app.rebuild_visible();
         app.init_supervisor();
         Ok(app)
@@ -156,8 +213,81 @@ impl App {
     pub fn reload(&mut self) -> Result<()> {
         self.nodes = self.store.nodes()?;
         self.subscriptions = self.store.subscriptions()?;
+        self.manual_groups = self.store.groups()?;
+        self.rebuild_groups();
+        self.sync_group_cursor();
         self.rebuild_visible();
         Ok(())
+    }
+
+    fn sync_group_cursor(&mut self) {
+        if let Some(pos) = self.groups.iter().position(|g| g.filter == self.group_filter) {
+            self.group_cursor = pos;
+        } else if self.group_cursor >= self.groups.len() {
+            self.group_cursor = 0;
+        }
+    }
+
+    /// 重建左侧分组列表：全部订阅 + 每个订阅 + 本地节点。
+    pub fn rebuild_groups(&mut self) {
+        let mut groups = Vec::new();
+        let all_subs = self
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.source, pt_core::NodeSource::Subscription { .. }))
+            .count();
+        groups.push(GroupEntry {
+            label: "全部订阅".into(),
+            filter: GroupFilter::AllSubs,
+            count: all_subs,
+        });
+        for sub in &self.subscriptions {
+            let count = self
+                .nodes
+                .iter()
+                .filter(|n| {
+                    matches!(&n.source, pt_core::NodeSource::Subscription { sub_id, .. } if *sub_id == sub.id)
+                })
+                .count();
+            groups.push(GroupEntry {
+                label: sub.name.clone(),
+                filter: GroupFilter::Sub(sub.id),
+                count,
+            });
+        }
+        for group in &self.manual_groups {
+            let count = self
+                .nodes
+                .iter()
+                .filter(|n| group.node_ids.contains(&n.id))
+                .count();
+            groups.push(GroupEntry {
+                label: group.name.clone(),
+                filter: GroupFilter::Manual(group.id),
+                count,
+            });
+        }
+        let local = self
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.source, pt_core::NodeSource::Local))
+            .count();
+        groups.push(GroupEntry {
+            label: "本地节点".into(),
+            filter: GroupFilter::Local,
+            count: local,
+        });
+        self.groups = groups;
+        if self.group_cursor >= self.groups.len() {
+            self.group_cursor = 0;
+        }
+    }
+
+    pub fn current_group_label(&self) -> String {
+        self.groups
+            .get(self.group_cursor)
+            .map(|g| g.label.clone())
+            .unwrap_or_else(|| "全部订阅".into())
     }
 
     pub fn rebuild_visible(&mut self) {
@@ -167,11 +297,20 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, n)| match self.group_filter {
-                Some(sub) => match &n.source {
-                    pt_core::NodeSource::Subscription { sub_id, .. } => *sub_id == sub,
-                    _ => false,
-                },
-                None => true,
+                GroupFilter::AllSubs => {
+                    matches!(n.source, pt_core::NodeSource::Subscription { .. })
+                }
+                GroupFilter::Sub(sub) => matches!(
+                    &n.source,
+                    pt_core::NodeSource::Subscription { sub_id, .. } if *sub_id == sub
+                ),
+                GroupFilter::Manual(id) => self
+                    .manual_groups
+                    .iter()
+                    .find(|g| g.id == id)
+                    .map(|g| g.node_ids.contains(&n.id))
+                    .unwrap_or(false),
+                GroupFilter::Local => matches!(n.source, pt_core::NodeSource::Local),
             })
             .filter(|(_, n)| {
                 search.is_empty()
@@ -192,7 +331,7 @@ impl App {
     }
 
     pub fn group_count(&self) -> usize {
-        1 + self.subscriptions.len()
+        self.groups.len()
     }
 
     pub fn move_group_down(&mut self) {
@@ -206,15 +345,14 @@ impl App {
     }
 
     pub fn apply_group(&mut self) {
-        self.group_filter = if self.group_cursor == 0 {
-            None
-        } else {
-            self.subscriptions
-                .get(self.group_cursor - 1)
-                .map(|s| s.id)
-        };
-        self.selected = 0;
-        self.rebuild_visible();
+        if let Some(g) = self.groups.get(self.group_cursor) {
+            self.group_filter = g.filter;
+            if let GroupFilter::Manual(id) = g.filter {
+                self.target_group = Some(id);
+            }
+            self.selected = 0;
+            self.rebuild_visible();
+        }
     }
 
     pub fn move_down(&mut self) {
@@ -387,23 +525,153 @@ impl App {
     }
 
     pub fn update_current_subscription(&mut self) {
-        let Some(sub_id) = self.group_filter else {
-            self.set_error("请先选中一个订阅分组");
-            return;
-        };
-        let Some(sub) = self.subscriptions.iter().find(|s| s.id == sub_id).cloned() else {
-            self.set_error("订阅不存在");
-            return;
-        };
-        match self.refresh_subscription(&sub) {
-            Ok(stats) => {
-                let _ = self.reload();
-                self.set_status(format!(
-                    "订阅已更新: +{} ~{} 保留{} -{}",
-                    stats.added, stats.updated, stats.preserved, stats.removed
-                ));
+        let targets: Vec<Subscription> = match self.group_filter {
+            GroupFilter::Sub(id) => self
+                .subscriptions
+                .iter()
+                .filter(|s| s.id == id)
+                .cloned()
+                .collect(),
+            GroupFilter::AllSubs => self.subscriptions.clone(),
+            GroupFilter::Manual(_) | GroupFilter::Local => {
+                self.set_error("当前分组没有订阅可更新");
+                return;
             }
-            Err(e) => self.set_error(format!("订阅更新失败: {e}")),
+        };
+        if targets.is_empty() {
+            self.set_error("没有可更新的订阅");
+            return;
+        }
+        for sub in targets {
+            match self.refresh_subscription(&sub) {
+                Ok(stats) => {
+                    let _ = self.reload();
+                    self.set_status(format!(
+                        "订阅已更新: +{} ~{} 保留{} -{}",
+                        stats.added, stats.updated, stats.preserved, stats.removed
+                    ));
+                }
+                Err(e) => {
+                    self.set_error(format!("订阅更新失败: {e}"));
+                    return;
+                }
+            }
+        }
+    }
+
+    pub fn submit_group_name(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            self.set_error("分组名称不能为空");
+            return;
+        }
+        let op = self.group_op.take();
+        match op {
+            Some(GroupOp::Create) => {
+                let group = Group {
+                    id: Uuid::new_v4(),
+                    name: name.to_string(),
+                    kind: GroupKind::Manual,
+                    node_ids: Vec::new(),
+                    auto: None,
+                };
+                match self.store.upsert_group(&group) {
+                    Ok(_) => {
+                        self.group_filter = GroupFilter::Manual(group.id);
+                        self.target_group = Some(group.id);
+                        let _ = self.reload();
+                        self.group_cursor = self
+                            .groups
+                            .iter()
+                            .position(|g| g.filter == self.group_filter)
+                            .unwrap_or(self.group_cursor);
+                        self.set_status(format!("已新建分组: {name}"));
+                    }
+                    Err(e) => self.set_error(format!("新建分组失败: {e}")),
+                }
+            }
+            Some(GroupOp::Rename) => match self.group_filter {
+                GroupFilter::Sub(id) => {
+                    if let Some(sub) = self.subscriptions.iter_mut().find(|s| s.id == id) {
+                        sub.name = name.to_string();
+                        match self.store.upsert_subscription(sub) {
+                            Ok(_) => {
+                                let _ = self.reload();
+                                self.set_status(format!("订阅已重命名为: {name}"));
+                            }
+                            Err(e) => self.set_error(format!("重命名失败: {e}")),
+                        }
+                    }
+                }
+                GroupFilter::Manual(id) => {
+                    if let Some(group) = self.manual_groups.iter_mut().find(|g| g.id == id) {
+                        group.name = name.to_string();
+                        match self.store.upsert_group(group) {
+                            Ok(_) => {
+                                let _ = self.reload();
+                                self.set_status(format!("分组已重命名为: {name}"));
+                            }
+                            Err(e) => self.set_error(format!("重命名失败: {e}")),
+                        }
+                    }
+                }
+                _ => self.set_error("这个分组不能重命名"),
+            },
+            None => {}
+        }
+    }
+
+    pub fn add_selected_to_group(&mut self) {
+        let Some(node) = self.selected_node().cloned() else {
+            return;
+        };
+        if self.manual_groups.is_empty() {
+            self.set_error("还没有手动分组，先按 n 新建");
+            return;
+        }
+        let target = self
+            .target_group
+            .filter(|id| self.manual_groups.iter().any(|g| g.id == *id))
+            .unwrap_or_else(|| self.manual_groups[0].id);
+        let already = self
+            .manual_groups
+            .iter()
+            .find(|g| g.id == target)
+            .map(|g| (g.node_ids.contains(&node.id), g.name.clone()));
+        if let Some((true, name)) = already {
+            self.set_status(format!("节点已在分组 {name} 中"));
+            return;
+        }
+        if let Some(group) = self.manual_groups.iter_mut().find(|g| g.id == target) {
+            let group_name = group.name.clone();
+            group.node_ids.push(node.id);
+            match self.store.upsert_group(group) {
+                Ok(_) => {
+                    let _ = self.reload();
+                    self.set_status(format!("已加入 {}: {}", group_name, node.name));
+                }
+                Err(e) => self.set_error(format!("加入分组失败: {e}")),
+            }
+        }
+    }
+
+    pub fn remove_selected_from_group(&mut self) {
+        let Some(node) = self.selected_node().cloned() else {
+            return;
+        };
+        let GroupFilter::Manual(id) = self.group_filter else {
+            self.set_error("只有手动分组可以移除节点");
+            return;
+        };
+        if let Some(group) = self.manual_groups.iter_mut().find(|g| g.id == id) {
+            group.node_ids.retain(|n| *n != node.id);
+            match self.store.upsert_group(group) {
+                Ok(_) => {
+                    let _ = self.reload();
+                    self.set_status(format!("已从分组移除: {}", node.name));
+                }
+                Err(e) => self.set_error(format!("移除失败: {e}")),
+            }
         }
     }
 
@@ -460,7 +728,7 @@ impl App {
         ));
     }
 
-    /// 真实代理测速：临时起一个 core 实例，通过节点请求 test_url。
+    /// 单个节点真实测速（后台执行，不阻塞界面）。
     pub fn test_selected(&mut self) {
         let Some(node) = self.selected_node().cloned() else {
             return;
@@ -469,21 +737,89 @@ impl App {
             self.set_error("订阅信息条目不参与测速");
             return;
         }
-        let result = pt_app::tester::real_test(&node, &self.settings, self.settings.core);
-        match result {
-            Ok(ms) => {
-                self.latency.insert(node.id, Some(ms));
-                self.set_status(format!("{}: {} ms（真实请求）", node.name, ms));
-            }
-            Err(e) => {
-                self.latency.insert(node.id, None);
-                self.set_error(format!("{}: {e}", node.name));
-            }
+        self.start_tests(vec![node]);
+    }
+
+    /// 对当前分组的所有节点做真实测速。
+    pub fn test_all(&mut self) {
+        let nodes: Vec<Node> = self
+            .visible
+            .iter()
+            .filter_map(|i| self.nodes.get(*i))
+            .filter(|n| !n.info)
+            .cloned()
+            .collect();
+        self.start_tests(nodes);
+    }
+
+    fn start_tests(&mut self, nodes: Vec<Node>) {
+        let nodes: Vec<Node> = nodes.into_iter().filter(|n| !n.info).collect();
+        if nodes.is_empty() {
+            self.set_error("没有可测速的节点");
+            return;
         }
+        let total = nodes.len();
+        let concurrency = self.settings.test_concurrency.clamp(1, 16).min(total);
+        let settings = self.settings.clone();
+        let core = self.settings.core;
+        let (tx, rx) = mpsc::channel();
+        self.test_rx = Some(rx);
+        self.testing = true;
+        self.test_done = 0;
+        self.test_total = total;
+        self.test_ok = 0;
+
+        let queue = Arc::new(Mutex::new(nodes.into_iter()));
+        for _ in 0..concurrency {
+            let queue = queue.clone();
+            let tx = tx.clone();
+            let settings = settings.clone();
+            std::thread::spawn(move || {
+                loop {
+                    let next = queue.lock().ok().and_then(|mut q| q.next());
+                    let Some(node) = next else { break };
+                    let result = pt_app::tester::real_test(&node, &settings, core);
+                    let _ = tx.send(TestEvent {
+                        node_id: node.id,
+                        result: result.map_err(|e| format!("{e:#}")),
+                    });
+                }
+            });
+        }
+        self.set_status(format!("测速中 0/{total}"));
     }
 
     /// 订阅自动更新：定时检查到期订阅，后台线程拉取，主线程只收结果。
     pub fn tick(&mut self) {
+        let test_events: Vec<TestEvent> = match &self.test_rx {
+            Some(rx) => rx.try_iter().collect(),
+            None => Vec::new(),
+        };
+        if !test_events.is_empty() {
+            for ev in test_events {
+                self.test_done += 1;
+                match ev.result {
+                    Ok(ms) => {
+                        self.test_ok += 1;
+                        self.latency.insert(ev.node_id, Some(ms));
+                    }
+                    Err(_) => {
+                        self.latency.insert(ev.node_id, None);
+                    }
+                }
+            }
+            if self.test_done >= self.test_total {
+                self.test_rx = None;
+                self.testing = false;
+                self.set_status(format!(
+                    "测速完成: {}/{} 可用",
+                    self.test_ok, self.test_total
+                ));
+            } else {
+                self.set_status(format!("测速中 {}/{}", self.test_done, self.test_total));
+            }
+        }
+
         while let Ok(ev) = self.auto_rx.try_recv() {
             self.auto_inflight.remove(&ev.sub_id);
             match ev.result {
@@ -550,29 +886,6 @@ impl App {
         }
     }
 
-    pub fn test_all(&mut self) {
-        let nodes: Vec<Node> = self
-            .visible
-            .iter()
-            .filter_map(|i| self.nodes.get(*i))
-            .filter(|n| !n.info)
-            .cloned()
-            .collect();
-        let total = nodes.len();
-        for n in nodes {
-            let start = Instant::now();
-            let r = std::net::TcpStream::connect_timeout(
-                &format!("{}:{}", n.server, n.port)
-                    .parse()
-                    .unwrap_or_else(|_| "127.0.0.1:1".parse().unwrap()),
-                Duration::from_secs(2),
-            )
-            .map(|_| start.elapsed().as_millis() as u32)
-            .ok();
-            self.latency.insert(n.id, r);
-        }
-        self.set_status(format!("已测试 {total} 个节点"));
-    }
 
     pub fn logs(&self) -> Vec<String> {
         self.supervisor
@@ -584,6 +897,97 @@ impl App {
     pub fn save_settings(&mut self) {
         if let Err(e) = self.store.save_settings(&self.settings) {
             self.set_error(format!("保存设置失败: {e}"));
+        }
+    }
+}
+
+impl App {
+    pub fn request_edit(&mut self) {
+        if self.mode == Mode::Settings {
+            self.pending_edit = Some(EditTarget::Settings);
+            return;
+        }
+        match self.selected_node() {
+            Some(n) => self.pending_edit = Some(EditTarget::Node(n.id)),
+            None => self.set_error("没有选中节点"),
+        }
+    }
+
+    pub fn prepare_edit(&self, target: EditTarget) -> Result<PathBuf> {
+        let dir = dirs::cache_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("proxytui/edit");
+        std::fs::create_dir_all(&dir)?;
+        let (path, text) = match target {
+            EditTarget::Node(id) => {
+                let node = self
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .context("节点不存在")?;
+                (
+                    dir.join(format!("node-{id}.json")),
+                    serde_json::to_string_pretty(node)?,
+                )
+            }
+            EditTarget::Settings => (
+                dir.join("settings.json"),
+                serde_json::to_string_pretty(&self.settings)?,
+            ),
+        };
+        std::fs::write(&path, text)?;
+        Ok(path)
+    }
+
+    pub fn finish_edit(&mut self, target: EditTarget, path: &PathBuf) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) => {
+                self.set_error(format!("读取编辑结果失败: {e}"));
+                return;
+            }
+        };
+        std::fs::remove_file(path).ok();
+
+        match target {
+            EditTarget::Node(id) => {
+                let Some(old) = self.nodes.iter().find(|n| n.id == id).cloned() else {
+                    self.set_error("节点已不存在");
+                    return;
+                };
+                let mut updated: Node = match serde_json::from_str(&text) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        self.set_error(format!("JSON 解析失败: {e}"));
+                        return;
+                    }
+                };
+                updated.id = old.id;
+                updated.source = old.source.clone();
+                updated.raw_link = old.raw_link.clone();
+                for field in [
+                    "name", "server", "port", "uuid", "password", "username", "cipher",
+                    "alter_id", "flow", "transport", "tls", "extra",
+                ] {
+                    updated.overrides.insert(field.to_string());
+                }
+                match self.store.upsert_node(&updated) {
+                    Ok(_) => {
+                        let _ = self.reload();
+                        self.set_status(format!("已保存: {}", updated.name));
+                    }
+                    Err(e) => self.set_error(format!("保存失败: {e}")),
+                }
+            }
+            EditTarget::Settings => match serde_json::from_str::<Settings>(&text) {
+                Ok(s) => {
+                    self.settings = s;
+                    self.save_settings();
+                    self.init_supervisor();
+                    self.set_status("设置已保存");
+                }
+                Err(e) => self.set_error(format!("设置 JSON 解析失败: {e}")),
+            },
         }
     }
 }

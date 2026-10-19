@@ -1882,6 +1882,7 @@ dependencies = [
  "pt-app",
  "pt-core",
  "ratatui",
+ "serde_json",
  "tokio",
  "uuid",
 ]

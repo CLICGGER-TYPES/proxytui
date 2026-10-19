@@ -1,4 +1,4 @@
-use crate::app::{App, InputKind, Mode};
+use crate::app::{App, GroupOp, InputKind, Mode};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 pub fn handle_key(app: &mut App, key: KeyEvent) {
@@ -25,6 +25,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                         app.selected = 0;
                         app.rebuild_visible();
                     }
+                    InputKind::GroupName => app.submit_group_name(&text),
                 }
             }
             KeyCode::Backspace => {
@@ -70,6 +71,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Esc | KeyCode::Char(',') => app.mode = Mode::Normal,
             KeyCode::Char('c') => app.cycle_core(),
             KeyCode::Char('t') => app.toggle_tun(),
+            KeyCode::Char('e') => app.request_edit(),
             _ => {}
         }
         return;
@@ -93,12 +95,39 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 app.move_up()
             }
         }
-        KeyCode::Char('g') | KeyCode::Home => app.move_top(),
-        KeyCode::Char('G') | KeyCode::End => app.move_bottom(),
+        KeyCode::Char('g') | KeyCode::Home => {
+            if groups_focus {
+                app.group_cursor = 0;
+            } else {
+                app.move_top();
+            }
+        }
+        KeyCode::Char('G') | KeyCode::End => {
+            if groups_focus {
+                app.group_cursor = app.group_count().saturating_sub(1);
+            } else {
+                app.move_bottom();
+            }
+        }
         KeyCode::Char('t') => app.test_selected(),
         KeyCode::Char('T') => app.test_all(),
         KeyCode::Char('u') => app.update_current_subscription(),
         KeyCode::Char('d') => app.request_delete(),
+        KeyCode::Char('n') => {
+            app.group_op = Some(GroupOp::Create);
+            app.mode = Mode::Input;
+            app.input_kind = InputKind::GroupName;
+            app.input.clear();
+        }
+        KeyCode::Char('r') => {
+            app.group_op = Some(GroupOp::Rename);
+            app.mode = Mode::Input;
+            app.input_kind = InputKind::GroupName;
+            app.input.clear();
+        }
+        KeyCode::Char('a') => app.add_selected_to_group(),
+        KeyCode::Char('x') => app.remove_selected_from_group(),
+        KeyCode::Char('e') => app.request_edit(),
         KeyCode::Char('L') => app.show_logs = !app.show_logs,
         KeyCode::Char('?') => app.mode = Mode::Help,
         KeyCode::Char(',') => app.mode = Mode::Settings,
