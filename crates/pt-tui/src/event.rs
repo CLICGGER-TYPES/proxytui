@@ -194,6 +194,8 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Char('G') | KeyCode::End => app.routing_bottom(),
             KeyCode::Enter | KeyCode::Char('e') => app.routing_edit(),
             KeyCode::Char('E') => app.routing_edit_json(),
+            KeyCode::Char('c') => app.toggle_cn_direct(),
+            KeyCode::Char('b') => app.toggle_block_ads(),
             KeyCode::Char('n') => app.routing_new(),
             KeyCode::Char('d') => app.routing_delete(),
             KeyCode::Char(' ') => app.routing_toggle(),

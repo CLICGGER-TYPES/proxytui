@@ -620,6 +620,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                 ("e", "编辑"),
                 ("Space", "启停"),
                 ("J/K", "排序"),
+                ("c/b", "大陆/广告"),
                 ("d", "删除"),
                 ("Esc", "返回"),
             ],
@@ -738,6 +739,7 @@ fn draw_input(frame: &mut Frame, app: &App) {
                 Some(ApiPort) => (" 设置 API 端口 ", "1-65535"),
                 Some(TestUrl) => (" 设置测速 URL ", "http://..."),
                 Some(Concurrency) => (" 设置测速并发 ", "1-32"),
+                Some(DnsBootstrap) => (" 设置 Bootstrap DNS ", "可为空，例如 223.5.5.5"),
                 _ => (" 设置 ", ""),
             }
         }
@@ -1496,6 +1498,24 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                     Span::styled(app.settings.dns.remote.clone(), Style::default().fg(TEXT)),
                     edit(),
                 ],
+            ),
+            DnsBootstrap => (
+                "Bootstrap".into(),
+                vec![
+                    Span::styled(
+                        if app.settings.dns.bootstrap.is_empty() {
+                            "无".to_string()
+                        } else {
+                            app.settings.dns.bootstrap.clone()
+                        },
+                        Style::default().fg(TEXT),
+                    ),
+                    edit(),
+                ],
+            ),
+            DnsBlockAaaa => (
+                "阻止 AAAA".into(),
+                vec![onoff(app.settings.dns.block_aaaa), adj()],
             ),
             Tun => ("TUN 开关".into(), vec![onoff(app.settings.tun.enabled), adj()]),
             TunStack => (

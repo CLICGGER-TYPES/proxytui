@@ -174,6 +174,12 @@ pub struct DnsSettings {
     pub remote: String,
     /// 直连 DNS
     pub direct: String,
+    /// Bootstrap DNS（可为空）
+    #[serde(default)]
+    pub bootstrap: String,
+    /// 阻止 AAAA 查询
+    #[serde(default)]
+    pub block_aaaa: bool,
     /// 是否启用 fake-ip
     pub fake_ip: bool,
     pub fake_ip_range: String,
@@ -183,6 +189,8 @@ impl Default for DnsSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            bootstrap: String::new(),
+            block_aaaa: false,
             remote: "https://1.1.1.1/dns-query".into(),
             direct: "223.5.5.5".into(),
             fake_ip: false,

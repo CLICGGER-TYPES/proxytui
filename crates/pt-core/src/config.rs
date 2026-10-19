@@ -1050,17 +1050,28 @@ fn singbox_route(s: &Settings) -> (Vec<Value>, Vec<Value>) {
 
 fn singbox_dns(s: &Settings) -> Value {
     let mut servers = Vec::new();
+    if !s.dns.bootstrap.is_empty() {
+        servers.push(json!({
+            "type": "udp", "tag": "bootstrap", "server": s.dns.bootstrap
+        }));
+    }
     if !s.dns.direct.is_empty() {
         servers.push(dns_server_json(&s.dns.direct, "local", None));
     }
     if !s.dns.remote.is_empty() {
         servers.push(dns_server_json(&s.dns.remote, "remote", Some("proxy")));
     }
-    json!({
+    let mut dns = json!({
         "servers": servers,
         "final": "remote",
         "strategy": "prefer_ipv4",
-    })
+    });
+    if s.dns.block_aaaa {
+        dns["rules"] = json!([
+            { "query_type": ["AAAA"], "action": "reject" }
+        ]);
+    }
+    dns
 }
 
 fn dns_server_json(addr: &str, tag: &str, detour: Option<&str>) -> Value {
@@ -1165,6 +1176,9 @@ fn xray_rules(s: &Settings) -> Vec<Value> {
 
 fn xray_dns(s: &Settings) -> Value {
     let mut servers = Vec::new();
+    if !s.dns.bootstrap.is_empty() {
+        servers.push(json!(s.dns.bootstrap));
+    }
     if !s.dns.direct.is_empty() {
         servers.push(json!({
             "address": s.dns.direct,
@@ -1175,7 +1189,10 @@ fn xray_dns(s: &Settings) -> Value {
     if !s.dns.remote.is_empty() {
         servers.push(json!(s.dns.remote));
     }
-    json!({ "servers": servers, "queryStrategy": "UseIP" })
+    json!({
+        "servers": servers,
+        "queryStrategy": if s.dns.block_aaaa { "UseIPv4" } else { "UseIP" }
+    })
 }
 
 fn mihomo_action(action: RouteAction) -> &'static str {

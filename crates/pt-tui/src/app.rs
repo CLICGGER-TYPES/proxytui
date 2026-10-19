@@ -67,6 +67,8 @@ pub enum SettingsField {
     DnsEnabled,
     DnsDirect,
     DnsRemote,
+    DnsBootstrap,
+    DnsBlockAaaa,
     EditConfig,
 }
 
@@ -118,7 +120,7 @@ impl SettingsCategory {
                 Udp,
             ],
             Self::Route => &[RouteMode, CnDirect, BlockAds, Rules, DomainStrategy],
-            Self::Dns => &[DnsEnabled, DnsDirect, DnsRemote],
+            Self::Dns => &[DnsEnabled, DnsDirect, DnsRemote, DnsBootstrap, DnsBlockAaaa],
             Self::Tun => &[Tun, TunStack, TunMtu],
             Self::Test => &[TestUrl, Concurrency],
             Self::Advanced => &[LogLevel, EditConfig],
@@ -1445,6 +1447,11 @@ impl App {
             }
             SettingsField::DnsDirect => self.begin_setting_input(SettingsField::DnsDirect),
             SettingsField::DnsRemote => self.begin_setting_input(SettingsField::DnsRemote),
+            SettingsField::DnsBootstrap => self.begin_setting_input(SettingsField::DnsBootstrap),
+            SettingsField::DnsBlockAaaa => {
+                self.settings.dns.block_aaaa = !self.settings.dns.block_aaaa;
+                self.save_settings();
+            }
             SettingsField::Dns => self.open_dns(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
             SettingsField::RouteMode => self.cycle_route_mode(),
@@ -1481,6 +1488,11 @@ impl App {
             }
             SettingsField::DnsDirect => self.begin_setting_input(SettingsField::DnsDirect),
             SettingsField::DnsRemote => self.begin_setting_input(SettingsField::DnsRemote),
+            SettingsField::DnsBootstrap => self.begin_setting_input(SettingsField::DnsBootstrap),
+            SettingsField::DnsBlockAaaa => {
+                self.settings.dns.block_aaaa = !self.settings.dns.block_aaaa;
+                self.save_settings();
+            }
             SettingsField::Dns => self.open_dns(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
             SettingsField::RouteMode => self.cycle_route_mode(),
@@ -1522,6 +1534,7 @@ impl App {
             }
             SettingsField::DnsDirect => self.settings.dns.direct.clone(),
             SettingsField::DnsRemote => self.settings.dns.remote.clone(),
+            SettingsField::DnsBootstrap => self.settings.dns.bootstrap.clone(),
             _ => String::new(),
         };
         self.input_kind = InputKind::SettingValue;
@@ -1599,6 +1612,11 @@ impl App {
                     self.save_settings();
                     self.set_status("远程 DNS 已更新");
                 }
+            }
+            SettingsField::DnsBootstrap => {
+                self.settings.dns.bootstrap = text.to_string();
+                self.save_settings();
+                self.set_status("Bootstrap DNS 已更新");
             }
             SettingsField::TestUrl => {
                 if text.is_empty() {
