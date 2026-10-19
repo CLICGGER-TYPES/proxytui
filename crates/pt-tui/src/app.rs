@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use pt_app::{CoreSpec, Fetcher, Store, Supervisor, SystemProxy};
 use pt_core::config::singbox_config;
 use pt_core::link::parse_link;
-use pt_core::settings::{CoreKind, Settings};
+use pt_core::settings::{ConnectStrategy, CoreKind, Settings};
 use pt_core::{Group, GroupKind, Node, Subscription};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -17,6 +17,7 @@ pub enum Mode {
     Confirm,
     Help,
     Settings,
+    PickGroup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +30,6 @@ pub enum InputKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupOp {
     Create,
-    CreateAuto,
     Rename,
 }
 
@@ -41,11 +41,9 @@ pub struct AutoEvent {
 /// 分组过滤：全部订阅 / 某个订阅 / 本地节点
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupFilter {
-    AllSubs,
+    All,
     Sub(Uuid),
     Manual(Uuid),
-    Auto(Uuid),
-    Local,
 }
 
 #[derive(Debug, Clone)]
@@ -87,9 +85,10 @@ pub struct App {
     pub subscriptions: Vec<Subscription>,
     pub manual_groups: Vec<Group>,
     pub group_op: Option<GroupOp>,
-    /// 最近一次选中的手动分组，按 a 时作为加入目标
-    pub target_group: Option<Uuid>,
-    auto_connect_group: Option<Uuid>,
+    /// 移动节点时的分组选择光标（最后一项为“移出分组”）
+    pub pick_cursor: usize,
+    pub pending_move_node: Option<Uuid>,
+    pending_fastest: bool,
 
     pub mode: Mode,
     pub input_kind: InputKind,
@@ -153,13 +152,14 @@ impl App {
             nodes,
             selected: 0,
             groups: Vec::new(),
-            group_filter: GroupFilter::AllSubs,
+            group_filter: GroupFilter::All,
             group_cursor: 0,
             subscriptions,
             manual_groups,
             group_op: None,
-            target_group: None,
-            auto_connect_group: None,
+            pick_cursor: 0,
+            pending_move_node: None,
+            pending_fastest: false,
             mode: Mode::Normal,
             input_kind: InputKind::Import,
             input: String::new(),
@@ -242,18 +242,13 @@ impl App {
         }
     }
 
-    /// 重建左侧分组列表：全部订阅 + 每个订阅 + 本地节点。
+    /// 重建左侧分组列表：全部 + 每个订阅 + 手动分组。
     pub fn rebuild_groups(&mut self) {
         let mut groups = Vec::new();
-        let all_subs = self
-            .nodes
-            .iter()
-            .filter(|n| matches!(n.source, pt_core::NodeSource::Subscription { .. }))
-            .count();
         groups.push(GroupEntry {
-            label: "全部订阅".into(),
-            filter: GroupFilter::AllSubs,
-            count: all_subs,
+            label: "全部".into(),
+            filter: GroupFilter::All,
+            count: self.nodes.len(),
         });
         for sub in &self.subscriptions {
             let count = self
@@ -270,34 +265,18 @@ impl App {
             });
         }
         for group in &self.manual_groups {
+            if group.kind != GroupKind::Manual {
+                continue;
+            }
             let count = self
                 .nodes
                 .iter()
                 .filter(|n| group.node_ids.contains(&n.id))
                 .count();
-            match group.kind {
-                GroupKind::Auto => groups.push(GroupEntry {
-                    label: format!("⚡ {}", group.name),
-                    filter: GroupFilter::Auto(group.id),
-                    count,
-                }),
-                _ => groups.push(GroupEntry {
-                    label: group.name.clone(),
-                    filter: GroupFilter::Manual(group.id),
-                    count,
-                }),
-            }
-        }
-        let local = self
-            .nodes
-            .iter()
-            .filter(|n| matches!(n.source, pt_core::NodeSource::Local))
-            .count();
-        if local > 0 {
             groups.push(GroupEntry {
-                label: "本地节点".into(),
-                filter: GroupFilter::Local,
-                count: local,
+                label: group.name.clone(),
+                filter: GroupFilter::Manual(group.id),
+                count,
             });
         }
         self.groups = groups;
@@ -310,7 +289,7 @@ impl App {
         self.groups
             .get(self.group_cursor)
             .map(|g| g.label.clone())
-            .unwrap_or_else(|| "全部订阅".into())
+            .unwrap_or_else(|| "全部".into())
     }
 
     pub fn rebuild_visible(&mut self) {
@@ -320,20 +299,17 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, n)| match self.group_filter {
-                GroupFilter::AllSubs => {
-                    matches!(n.source, pt_core::NodeSource::Subscription { .. })
-                }
+                GroupFilter::All => true,
                 GroupFilter::Sub(sub) => matches!(
                     &n.source,
                     pt_core::NodeSource::Subscription { sub_id, .. } if *sub_id == sub
                 ),
-                GroupFilter::Manual(id) | GroupFilter::Auto(id) => self
+                GroupFilter::Manual(id) => self
                     .manual_groups
                     .iter()
                     .find(|g| g.id == id)
                     .map(|g| g.node_ids.contains(&n.id))
                     .unwrap_or(false),
-                GroupFilter::Local => matches!(n.source, pt_core::NodeSource::Local),
             })
             .filter(|(_, n)| {
                 search.is_empty()
@@ -370,9 +346,6 @@ impl App {
     pub fn apply_group(&mut self) {
         if let Some(g) = self.groups.get(self.group_cursor) {
             self.group_filter = g.filter;
-            if let GroupFilter::Manual(id) = g.filter {
-                self.target_group = Some(id);
-            }
             self.selected = 0;
             self.rebuild_visible();
         }
@@ -399,48 +372,39 @@ impl App {
     // ------------------------------------------------------------ actions
 
     pub fn activate_selected(&mut self) {
-        if let GroupFilter::Auto(id) = self.group_filter {
-            self.connect_auto(id);
-        } else {
-            self.connect_selected();
-        }
-    }
-
-    fn connect_auto(&mut self, id: Uuid) {
-        let Some(group) = self.manual_groups.iter().find(|g| g.id == id) else {
-            self.set_error("策略组不存在");
-            return;
-        };
-        let members: Vec<Node> = self
-            .nodes
-            .iter()
-            .filter(|n| group.node_ids.contains(&n.id) && !n.info)
-            .cloned()
-            .collect();
-        if members.is_empty() {
-            self.set_error("策略组没有节点，先按 a 加入");
-            return;
-        }
-        let best = members
-            .iter()
-            .filter_map(|n| {
-                self.latency
-                    .get(&n.id)
-                    .and_then(|x| *x)
-                    .map(|ms| (n.clone(), ms))
-            })
-            .min_by_key(|(_, ms)| *ms);
-        if let Some((node, ms)) = best {
-            self.auto_connect_group = None;
-            self.set_status(format!("自动选择 {} ({} ms)", node.name, ms));
-            if let Err(e) = self.connect(&node) {
-                self.set_error(format!("连接失败: {e}"));
+        if self.settings.connect_strategy == ConnectStrategy::Fastest {
+            let members: Vec<Node> = self
+                .visible
+                .iter()
+                .filter_map(|i| self.nodes.get(*i))
+                .filter(|n| !n.info)
+                .cloned()
+                .collect();
+            if !members.is_empty() {
+                let best = members
+                    .iter()
+                    .filter_map(|n| {
+                        self.latency
+                            .get(&n.id)
+                            .and_then(|x| *x)
+                            .map(|ms| (n.clone(), ms))
+                    })
+                    .min_by_key(|(_, ms)| *ms);
+                if let Some((node, ms)) = best {
+                    self.pending_fastest = false;
+                    self.set_status(format!("自动选择 {} ({} ms)", node.name, ms));
+                    if let Err(e) = self.connect(&node) {
+                        self.set_error(format!("连接失败: {e}"));
+                    }
+                    return;
+                }
+                self.pending_fastest = true;
+                self.start_tests(members);
+                self.set_status("自动选择：测速中…");
+                return;
             }
-        } else {
-            self.auto_connect_group = Some(id);
-            self.start_tests(members);
-            self.set_status("策略组测速中，完成后自动连接…");
         }
+        self.connect_selected();
     }
 
     pub fn connect_selected(&mut self) {
@@ -604,8 +568,8 @@ impl App {
                 .filter(|s| s.id == id)
                 .cloned()
                 .collect(),
-            GroupFilter::AllSubs => self.subscriptions.clone(),
-            GroupFilter::Manual(_) | GroupFilter::Auto(_) | GroupFilter::Local => {
+            GroupFilter::All => self.subscriptions.clone(),
+            GroupFilter::Manual(_) => {
                 self.set_error("当前分组没有订阅可更新");
                 return;
             }
@@ -639,37 +603,17 @@ impl App {
         }
         let op = self.group_op.take();
         match op {
-            Some(GroupOp::Create) | Some(GroupOp::CreateAuto) => {
-                let auto = matches!(op, Some(GroupOp::CreateAuto));
-                let node_ids = if auto {
-                    self.visible
-                        .iter()
-                        .filter_map(|i| self.nodes.get(*i))
-                        .filter(|n| !n.info)
-                        .map(|n| n.id)
-                        .collect()
-                } else {
-                    Vec::new()
-                };
+            Some(GroupOp::Create) => {
                 let group = Group {
                     id: Uuid::new_v4(),
                     name: name.to_string(),
-                    kind: if auto { GroupKind::Auto } else { GroupKind::Manual },
-                    node_ids,
-                    auto: auto.then(|| pt_core::AutoGroup {
-                        test_url: self.settings.test_url.clone(),
-                        interval_secs: 0,
-                        tolerance_ms: 0,
-                    }),
+                    kind: GroupKind::Manual,
+                    node_ids: Vec::new(),
+                    auto: None,
                 };
                 match self.store.upsert_group(&group) {
                     Ok(_) => {
-                        self.group_filter = if auto {
-                            GroupFilter::Auto(group.id)
-                        } else {
-                            GroupFilter::Manual(group.id)
-                        };
-                        self.target_group = Some(group.id);
+                        self.group_filter = GroupFilter::Manual(group.id);
                         let _ = self.reload();
                         self.group_cursor = self
                             .groups
@@ -712,38 +656,77 @@ impl App {
         }
     }
 
-    pub fn add_selected_to_group(&mut self) {
+    pub fn start_move(&mut self) {
         let Some(node) = self.selected_node().cloned() else {
             return;
         };
-        if self.manual_groups.is_empty() {
+        if node.info {
+            self.set_error("订阅信息条目不能移动");
+            return;
+        }
+        if self.manual_groups.iter().filter(|g| g.kind == GroupKind::Manual).count() == 0 {
             self.set_error("还没有手动分组，先按 n 新建");
             return;
         }
-        let target = self
-            .target_group
-            .filter(|id| self.manual_groups.iter().any(|g| g.id == *id))
-            .unwrap_or_else(|| self.manual_groups[0].id);
-        let already = self
+        self.pending_move_node = Some(node.id);
+        self.pick_cursor = 0;
+        self.mode = Mode::PickGroup;
+    }
+
+    pub fn move_pick_down(&mut self) {
+        let max = self
             .manual_groups
             .iter()
-            .find(|g| g.id == target)
-            .map(|g| (g.node_ids.contains(&node.id), g.name.clone()));
-        if let Some((true, name)) = already {
-            self.set_status(format!("节点已在分组 {name} 中"));
-            return;
+            .filter(|g| g.kind == GroupKind::Manual)
+            .count();
+        if self.pick_cursor < max {
+            self.pick_cursor += 1;
         }
-        if let Some(group) = self.manual_groups.iter_mut().find(|g| g.id == target) {
-            let group_name = group.name.clone();
-            group.node_ids.push(node.id);
-            match self.store.upsert_group(group) {
-                Ok(_) => {
-                    let _ = self.reload();
-                    self.set_status(format!("已加入 {}: {}", group_name, node.name));
-                }
-                Err(e) => self.set_error(format!("加入分组失败: {e}")),
+    }
+
+    pub fn move_pick_up(&mut self) {
+        self.pick_cursor = self.pick_cursor.saturating_sub(1);
+    }
+
+    pub fn confirm_move(&mut self) {
+        self.mode = Mode::Normal;
+        let Some(node_id) = self.pending_move_node.take() else {
+            return;
+        };
+        let candidates: Vec<Uuid> = self
+            .manual_groups
+            .iter()
+            .filter(|g| g.kind == GroupKind::Manual)
+            .map(|g| g.id)
+            .collect();
+        let target = candidates.get(self.pick_cursor).copied();
+        for group in self.manual_groups.iter_mut() {
+            group.node_ids.retain(|id| *id != node_id);
+        }
+        if let Some(target_id) = target {
+            if let Some(group) = self.manual_groups.iter_mut().find(|g| g.id == target_id) {
+                group.node_ids.push(node_id);
             }
         }
+        for group in &self.manual_groups {
+            let _ = self.store.upsert_group(group);
+        }
+        let _ = self.reload();
+        let name = self
+            .nodes
+            .iter()
+            .find(|n| n.id == node_id)
+            .map(|n| n.name.clone())
+            .unwrap_or_default();
+        self.set_status(match target {
+            Some(_) => format!("已移动 {name}"),
+            None => format!("已移出手动分组: {name}"),
+        });
+    }
+
+    pub fn cancel_move(&mut self) {
+        self.pending_move_node = None;
+        self.mode = Mode::Normal;
     }
 
     pub fn remove_selected_from_group(&mut self) {
@@ -808,6 +791,21 @@ impl App {
         self.settings.core = all[(idx + 1) % all.len()];
         self.save_settings();
         self.init_supervisor();
+    }
+
+    pub fn toggle_strategy(&mut self) {
+        self.settings.connect_strategy = match self.settings.connect_strategy {
+            ConnectStrategy::Manual => ConnectStrategy::Fastest,
+            ConnectStrategy::Fastest => ConnectStrategy::Manual,
+        };
+        self.save_settings();
+        self.set_status(format!(
+            "连接策略: {}",
+            match self.settings.connect_strategy {
+                ConnectStrategy::Manual => "手动选择",
+                ConnectStrategy::Fastest => "自动最快",
+            }
+        ));
     }
 
     pub fn toggle_cn_direct(&mut self) {
@@ -927,8 +925,9 @@ impl App {
                     "测速完成: {}/{} 可用",
                     self.test_ok, self.test_total
                 ));
-                if let Some(gid) = self.auto_connect_group.take() {
-                    self.connect_auto(gid);
+                if self.pending_fastest {
+                    self.pending_fastest = false;
+                    self.activate_selected();
                 }
             } else {
                 self.set_status(format!("测速中 {}/{}", self.test_done, self.test_total));

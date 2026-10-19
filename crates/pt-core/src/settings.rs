@@ -25,6 +25,16 @@ impl CoreKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
+pub enum ConnectStrategy {
+    /// 手动选择节点
+    #[default]
+    Manual,
+    /// 连接时对当前分组全部测速，连最快
+    Fastest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
 pub enum RouteMode {
     #[default]
     Rule,
@@ -163,6 +173,8 @@ pub struct Settings {
     pub dns: DnsSettings,
     #[serde(default)]
     pub routing: RoutingSettings,
+    #[serde(default)]
+    pub connect_strategy: ConnectStrategy,
     /// sing-box 本地 rule-set 目录（运行时注入）
     #[serde(default)]
     pub ruleset_dir: String,
@@ -185,6 +197,7 @@ impl Default for Settings {
             tun: TunSettings::default(),
             dns: DnsSettings::default(),
             routing: RoutingSettings::default(),
+            connect_strategy: ConnectStrategy::Manual,
             ruleset_dir: String::new(),
             log_level: "info".into(),
             test_url: "http://cp.cloudflare.com/generate_204".into(),

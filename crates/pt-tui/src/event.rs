@@ -72,7 +72,19 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Char('c') => app.cycle_core(),
             KeyCode::Char('t') => app.toggle_tun(),
             KeyCode::Char('g') => app.toggle_cn_direct(),
+            KeyCode::Char('s') => app.toggle_strategy(),
             KeyCode::Char('e') => app.request_edit(),
+            _ => {}
+        }
+        return;
+    }
+
+    if app.mode == Mode::PickGroup {
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => app.move_pick_down(),
+            KeyCode::Char('k') | KeyCode::Up => app.move_pick_up(),
+            KeyCode::Enter => app.confirm_move(),
+            KeyCode::Esc => app.cancel_move(),
             _ => {}
         }
         return;
@@ -114,12 +126,6 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('T') => app.test_all(),
         KeyCode::Char('u') => app.update_current_subscription(),
         KeyCode::Char('d') => app.request_delete(),
-        KeyCode::Char('N') => {
-            app.group_op = Some(GroupOp::CreateAuto);
-            app.mode = Mode::Input;
-            app.input_kind = InputKind::GroupName;
-            app.input.clear();
-        }
         KeyCode::Char('n') => {
             app.group_op = Some(GroupOp::Create);
             app.mode = Mode::Input;
@@ -132,7 +138,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             app.input_kind = InputKind::GroupName;
             app.input.clear();
         }
-        KeyCode::Char('a') => app.add_selected_to_group(),
+        KeyCode::Char('m') => app.start_move(),
         KeyCode::Char('x') => app.remove_selected_from_group(),
         KeyCode::Char('e') => app.request_edit(),
         KeyCode::Char('L') => app.show_logs = !app.show_logs,

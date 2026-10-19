@@ -41,6 +41,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Help => draw_help(frame, area),
         Mode::Confirm => draw_confirm(frame, app, area),
         Mode::Settings => draw_settings(frame, app, area),
+        Mode::PickGroup => draw_pick_group(frame, app, area),
         Mode::Normal => {}
     }
 }
@@ -155,11 +156,9 @@ fn draw_groups(frame: &mut Frame, app: &App, area: Rect) {
         .map(|g| {
             let active = g.filter == app.group_filter;
             let icon = match g.filter {
-                crate::app::GroupFilter::AllSubs => "≡",
+                crate::app::GroupFilter::All => "≡",
                 crate::app::GroupFilter::Sub(_) => "◆",
                 crate::app::GroupFilter::Manual(_) => "◇",
-                crate::app::GroupFilter::Auto(_) => "⚡",
-                crate::app::GroupFilter::Local => "▣",
             };
             let name_style = if active {
                 Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
@@ -483,6 +482,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("Enter", "连接"),
             ("t", "测速"),
             ("i", "导入"),
+            ("m", "分组"),
             ("C", "内核"),
             (",", "设置"),
             ("?", "全部按键"),
@@ -517,7 +517,6 @@ fn draw_input(frame: &mut Frame, app: &App) {
         InputKind::GroupName => (
             match app.group_op {
                 Some(GroupOp::Create) => " 新建分组 ",
-                Some(GroupOp::CreateAuto) => " 新建策略组 ",
                 _ => " 重命名分组 ",
             },
             "输入分组名称",
@@ -582,7 +581,7 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
-    let area = centered(64, 12, area);
+    let area = centered(64, 13, area);
     let text = vec![
         Line::from(""),
         Line::from(vec![
@@ -592,6 +591,17 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                 Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
             ),
             Span::styled("   c 切换", Style::default().fg(BORDER)),
+        ]),
+        Line::from(vec![
+            Span::styled("策略     ", Style::default().fg(MUTED)),
+            Span::styled(
+                match app.settings.connect_strategy {
+                    pt_core::settings::ConnectStrategy::Manual => "手动选择",
+                    pt_core::settings::ConnectStrategy::Fastest => "自动最快",
+                },
+                Style::default().fg(ACCENT),
+            ),
+            Span::styled("   s 切换", Style::default().fg(BORDER)),
         ]),
         Line::from(vec![
             Span::styled("TUN      ", Style::default().fg(MUTED)),
@@ -649,6 +659,60 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
+fn draw_pick_group(frame: &mut Frame, app: &App, area: Rect) {
+    let groups: Vec<&pt_core::Group> = app
+        .manual_groups
+        .iter()
+        .filter(|g| g.kind == pt_core::GroupKind::Manual)
+        .collect();
+    let height = (groups.len() as u16 + 4).min(18);
+    let area = centered(44, height, area);
+    let mut lines = vec![Line::from("")];
+    for (i, g) in groups.iter().enumerate() {
+        let selected = i == app.pick_cursor;
+        lines.push(Line::from(vec![
+            Span::styled(if selected { "▸ " } else { "  " }, Style::default().fg(ACCENT)),
+            Span::styled(
+                g.name.clone(),
+                if selected {
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(TEXT)
+                },
+            ),
+        ]));
+    }
+    let remove_selected = app.pick_cursor >= groups.len();
+    lines.push(Line::from(vec![
+        Span::styled(if remove_selected { "▸ " } else { "  " }, Style::default().fg(ACCENT)),
+        Span::styled(
+            "移出所有手动分组",
+            if remove_selected {
+                Style::default().fg(YELLOW).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(MUTED)
+            },
+        ),
+    ]));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Enter 确认   Esc 取消",
+        Style::default().fg(BORDER),
+    )));
+
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title(Span::styled(" 移动到分组 ", Style::default().fg(ACCENT)))
+                .border_style(Style::default().fg(ACCENT))
+                .padding(Padding::horizontal(1)),
+        ),
+        area,
+    );
+}
+
 fn draw_help(frame: &mut Frame, area: Rect) {
     let area = centered(58, 21, area);
     let key = |k: &'static str, d: &'static str| {
@@ -675,10 +739,11 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         key("/", "搜索"),
         key("e", "编辑节点配置"),
         key("n / r", "新建分组 / 重命名"),
-        key("a / x", "加入 / 移出手动分组"),
+        key("m", "移动节点到其他分组"),
+        key("x", "从当前手动分组移出"),
         key("u", "更新订阅"),
         key("d", "删除节点"),
-        key(",", "设置"),
+        key(",", "设置（策略 / TUN / core）"),
         key("L", "显示 / 隐藏日志"),
         key("q", "退出"),
     ];
