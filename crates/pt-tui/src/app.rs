@@ -3,6 +3,7 @@ use pt_app::{CoreSpec, Fetcher, Store, Supervisor, SystemProxy};
 use pt_core::config::singbox_config;
 use pt_core::link::parse_link;
 use pt_core::settings::{ConnectStrategy, CoreKind, Settings};
+use pt_core::model::NodeSort;
 use pt_core::{Group, GroupKind, Node, Subscription};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -20,6 +21,7 @@ pub enum Mode {
     Settings,
     PickGroup,
     Routing,
+    SubEdit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +30,7 @@ pub enum InputKind {
     Search,
     GroupName,
     SettingValue,
+    SubField,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +120,9 @@ pub struct App {
     pub settings_field: Option<SettingsField>,
     pub routing_cursor: usize,
     pub pending_rule_delete: Option<usize>,
+    pub sub_edit_id: Option<Uuid>,
+    pub sub_edit_cursor: usize,
+    pub sub_field: usize,
 
     pub mode: Mode,
     pub input_kind: InputKind,
@@ -210,6 +216,9 @@ impl App {
             settings_field: None,
             routing_cursor: 0,
             pending_rule_delete: None,
+            sub_edit_id: None,
+            sub_edit_cursor: 0,
+            sub_field: 0,
             mode: Mode::Normal,
             input_kind: InputKind::Import,
             input: String::new(),
@@ -479,6 +488,28 @@ impl App {
                 }
             });
         }
+        if let GroupFilter::Sub(id) = self.group_filter {
+            let by_latency = self
+                .subscriptions
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.sort == NodeSort::Latency)
+                .unwrap_or(false);
+            if by_latency {
+                self.visible.sort_by(|a, b| {
+                    let na = &self.nodes[*a];
+                    let nb = &self.nodes[*b];
+                    let la = self.latency.get(&na.id).and_then(|x| *x);
+                    let lb = self.latency.get(&nb.id).and_then(|x| *x);
+                    match (la, lb) {
+                        (Some(x), Some(y)) => x.cmp(&y),
+                        (Some(_), None) => Ordering::Less,
+                        (None, Some(_)) => Ordering::Greater,
+                        (None, None) => na.name.cmp(&nb.name),
+                    }
+                });
+            }
+        }
         if self.selected >= self.visible.len() {
             self.selected = self.visible.len().saturating_sub(1);
         }
@@ -596,7 +627,29 @@ impl App {
         }
     }
 
+    pub fn core_for_node(&self, node: &Node) -> CoreKind {
+        if let pt_core::NodeSource::Subscription { sub_id, .. } = &node.source {
+            if let Some(sub) = self.subscriptions.iter().find(|s| s.id == *sub_id) {
+                if let Some(core) = sub.core {
+                    return core;
+                }
+            }
+        }
+        self.settings.core
+    }
+
     fn connect(&mut self, node: &Node) -> Result<()> {
+        // 订阅指定了核心时，先切到该核心再启动
+        let target_core = self.core_for_node(node);
+        if target_core != self.settings.core {
+            if self.running {
+                self.disconnect();
+            }
+            self.settings.core = target_core;
+            self.save_settings();
+            self.init_supervisor();
+        }
+
         let Some(sup) = self.supervisor.as_mut() else {
             bail!("core 未就绪");
         };
@@ -717,7 +770,7 @@ impl App {
             .build()?;
         let fetcher = Fetcher::new(Duration::from_secs(self.settings.fetch_timeout_secs))?;
         let parsed = rt
-            .block_on(fetcher.fetch_and_parse(&sub.url, sub.user_agent.as_deref()))
+            .block_on(fetcher.fetch_for_subscription(sub))
             .context("拉取订阅失败")?;
         let mut updated = sub.clone();
         updated.node_count = parsed.nodes.len();
@@ -729,7 +782,7 @@ impl App {
     }
 
     pub fn update_current_subscription(&mut self) {
-        let targets: Vec<Subscription> = match self.group_filter {
+        let targets: Vec<Subscription> = match self.highlighted_filter() {
             GroupFilter::Sub(id) => self
                 .subscriptions
                 .iter()
@@ -794,7 +847,7 @@ impl App {
                     Err(e) => self.set_error(format!("新建分组失败: {e}")),
                 }
             }
-            Some(GroupOp::Rename) => match self.group_filter {
+            Some(GroupOp::Rename) => match self.highlighted_filter() {
                 GroupFilter::Sub(id) => {
                     if let Some(sub) = self.subscriptions.iter_mut().find(|s| s.id == id) {
                         sub.name = name.to_string();
@@ -919,10 +972,10 @@ impl App {
     }
 
     pub fn request_delete_group(&mut self) {
-        match self.group_filter {
+        match self.highlighted_filter() {
             GroupFilter::All => self.set_error("“全部”分组不能删除"),
             GroupFilter::Sub(id) | GroupFilter::Manual(id) => {
-                let filter = self.group_filter;
+                let filter = self.highlighted_filter();
                 self.pending_group_delete = Some(filter);
                 self.pending_delete = None;
                 let _ = id;
@@ -1248,6 +1301,170 @@ impl App {
         self.save_settings();
     }
 
+    pub fn highlighted_filter(&self) -> GroupFilter {
+        self.groups
+            .get(self.group_cursor)
+            .map(|g| g.filter)
+            .unwrap_or(self.group_filter)
+    }
+
+    pub fn open_sub_edit(&mut self) {
+        let GroupFilter::Sub(id) = self.highlighted_filter() else {
+            self.set_error("请选中一个订阅分组");
+            return;
+        };
+        self.sub_edit_id = Some(id);
+        self.sub_edit_cursor = 0;
+        self.mode = Mode::SubEdit;
+    }
+
+    pub fn current_sub(&self) -> Option<Subscription> {
+        self.sub_edit_id
+            .and_then(|id| self.subscriptions.iter().find(|s| s.id == id).cloned())
+    }
+
+    fn save_sub(&mut self, sub: Subscription) {
+        match self.store.upsert_subscription(&sub) {
+            Ok(_) => {
+                if let Some(slot) = self.subscriptions.iter_mut().find(|s| s.id == sub.id) {
+                    *slot = sub;
+                }
+                self.rebuild_groups();
+                self.set_status("订阅设置已保存");
+            }
+            Err(e) => self.set_error(format!("保存订阅失败: {e}")),
+        }
+    }
+
+    pub fn sub_edit_down(&mut self) {
+        if self.sub_edit_cursor + 1 < 10 {
+            self.sub_edit_cursor += 1;
+        }
+    }
+
+    pub fn sub_edit_up(&mut self) {
+        self.sub_edit_cursor = self.sub_edit_cursor.saturating_sub(1);
+    }
+
+    pub fn sub_edit_top(&mut self) {
+        self.sub_edit_cursor = 0;
+    }
+
+    pub fn sub_edit_bottom(&mut self) {
+        self.sub_edit_cursor = 9;
+    }
+
+    pub fn sub_edit_adjust(&mut self, delta: i32) {
+        let Some(mut sub) = self.current_sub() else { return };
+        match self.sub_edit_cursor {
+            2 => sub.enabled = !sub.enabled,
+            3 => {
+                let v = sub.auto_update_hours as i32 + delta;
+                sub.auto_update_hours = v.clamp(0, 24 * 30) as u32;
+            }
+            7 => {
+                sub.core = match sub.core {
+                    None => Some(CoreKind::SingBox),
+                    Some(CoreKind::SingBox) => Some(CoreKind::Xray),
+                    Some(CoreKind::Xray) => Some(CoreKind::Mihomo),
+                    Some(CoreKind::Mihomo) => None,
+                };
+            }
+            8 => {
+                sub.sort = match sub.sort {
+                    NodeSort::Name => NodeSort::Latency,
+                    NodeSort::Latency => NodeSort::Name,
+                };
+            }
+            _ => return,
+        }
+        self.save_sub(sub);
+    }
+
+    pub fn sub_edit_activate(&mut self) {
+        let Some(sub) = self.current_sub() else { return };
+        match self.sub_edit_cursor {
+            0 => self.begin_sub_input(&sub.name),
+            1 => self.begin_sub_input(&sub.url),
+            2 | 3 | 7 | 8 => self.sub_edit_adjust(1),
+            4 => self.begin_sub_input(sub.user_agent.as_deref().unwrap_or("")),
+            5 => self.begin_sub_input(&serde_json::to_string(&sub.headers).unwrap_or_default()),
+            6 => self.begin_sub_input(&sub.filter),
+            9 => self.begin_sub_input(&sub.memo),
+            _ => {}
+        }
+    }
+
+    fn begin_sub_input(&mut self, value: &str) {
+        self.sub_field = self.sub_edit_cursor;
+        self.input = value.to_string();
+        self.input_kind = InputKind::SubField;
+        self.mode = Mode::Input;
+    }
+
+    pub fn apply_sub_input(&mut self, text: &str) {
+        let Some(mut sub) = self.current_sub() else { return };
+        match self.sub_field {
+            0 => {
+                if text.trim().is_empty() {
+                    self.set_error("订阅名称不能为空");
+                    return;
+                }
+                sub.name = text.trim().to_string();
+            }
+            1 => {
+                if !text.starts_with("http://") && !text.starts_with("https://") {
+                    self.set_error("订阅地址必须是 http(s)");
+                    return;
+                }
+                sub.url = text.trim().to_string();
+            }
+            3 => match text.trim().parse::<u32>() {
+                Ok(h) => sub.auto_update_hours = h.min(24 * 30),
+                Err(_) => {
+                    self.set_error("更新间隔必须是小时数");
+                    return;
+                }
+            },
+            4 => {
+                sub.user_agent = if text.trim().is_empty() {
+                    None
+                } else {
+                    Some(text.trim().to_string())
+                }
+            }
+            5 => match serde_json::from_str::<std::collections::BTreeMap<String, String>>(text) {
+                Ok(h) => sub.headers = h,
+                Err(e) => {
+                    self.set_error(format!("请求头 JSON 无效: {e}"));
+                    return;
+                }
+            },
+            6 => {
+                if !text.trim().is_empty() && regex::Regex::new(text).is_err() {
+                    self.set_error("别名过滤正则无效");
+                    return;
+                }
+                sub.filter = text.trim().to_string();
+            }
+            9 => sub.memo = text.to_string(),
+            _ => {}
+        }
+        self.save_sub(sub);
+    }
+
+    pub fn close_sub_edit(&mut self) {
+        let edited = self.sub_edit_id;
+        self.mode = Mode::Normal;
+        self.focus = Focus::Groups;
+        self.sub_edit_id = None;
+        if let Some(id) = edited {
+            self.group_filter = GroupFilter::Sub(id);
+        }
+        let _ = self.reload();
+        self.sync_group_cursor();
+    }
+
     pub fn apply_rule_edit(&mut self, idx: usize, text: &str) {
         let mut rule: pt_core::settings::RouteRule = match serde_json::from_str(text) {
             Ok(r) => r,
@@ -1400,7 +1617,12 @@ impl App {
         let total = nodes.len();
         let concurrency = self.settings.test_concurrency.clamp(1, 16).min(total);
         let settings = self.settings.clone();
-        let core = self.settings.core;
+        let default_core = self.settings.core;
+        let sub_cores: HashMap<Uuid, CoreKind> = self
+            .subscriptions
+            .iter()
+            .filter_map(|s| s.core.map(|c| (s.id, c)))
+            .collect();
         let (tx, rx) = mpsc::channel();
         self.test_rx = Some(rx);
         self.testing = true;
@@ -1413,10 +1635,17 @@ impl App {
             let queue = queue.clone();
             let tx = tx.clone();
             let settings = settings.clone();
+            let sub_cores = sub_cores.clone();
             std::thread::spawn(move || {
                 loop {
                     let next = queue.lock().ok().and_then(|mut q| q.next());
                     let Some(node) = next else { break };
+                    let core = match &node.source {
+                        pt_core::NodeSource::Subscription { sub_id, .. } => {
+                            sub_cores.get(sub_id).copied().unwrap_or(default_core)
+                        }
+                        _ => default_core,
+                    };
                     let result = pt_app::tester::real_test(&node, &settings, core);
                     let _ = tx.send(TestEvent {
                         node_id: node.id,
@@ -1454,7 +1683,12 @@ impl App {
                     "测速完成: {}/{} 可用",
                     self.test_ok, self.test_total
                 ));
-                if self.sort_latency {
+                let sub_latency = matches!(
+                    self.group_filter,
+                    GroupFilter::Sub(id)
+                        if self.subscriptions.iter().any(|s| s.id == id && s.sort == NodeSort::Latency)
+                );
+                if self.sort_latency || sub_latency {
                     let id = self.selected_node().map(|n| n.id);
                     self.rebuild_visible();
                     self.select_node_by_id(id);
@@ -1676,7 +1910,7 @@ fn update_subscription_worker(
         .map_err(|e| e.to_string())?;
     let fetcher = Fetcher::new(timeout).map_err(|e| e.to_string())?;
     let parsed = rt
-        .block_on(fetcher.fetch_and_parse(&sub.url, sub.user_agent.as_deref()))
+        .block_on(fetcher.fetch_for_subscription(sub))
         .map_err(|e| e.to_string())?;
     let mut updated = sub.clone();
     updated.node_count = parsed.nodes.len();

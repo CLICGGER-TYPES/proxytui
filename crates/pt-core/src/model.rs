@@ -1,3 +1,4 @@
+use crate::settings::CoreKind;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -278,6 +279,14 @@ pub struct AutoGroup {
     pub tolerance_ms: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeSort {
+    #[default]
+    Name,
+    Latency,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Subscription {
     pub id: Uuid,
@@ -302,6 +311,19 @@ pub struct Subscription {
     pub expires_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_agent: Option<String>,
+    /// 自定义 HTTP 请求头
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// 节点别名过滤（正则）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub filter: String,
+    /// 该订阅使用的核心；None 表示跟随全局
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core: Option<CoreKind>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub memo: String,
+    #[serde(default)]
+    pub sort: NodeSort,
 }
 
 impl Subscription {
@@ -319,6 +341,11 @@ impl Subscription {
             traffic_total: None,
             expires_at: None,
             user_agent: None,
+            headers: BTreeMap::new(),
+            filter: String::new(),
+            core: None,
+            memo: String::new(),
+            sort: NodeSort::Name,
         }
     }
 }

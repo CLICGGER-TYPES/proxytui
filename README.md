@@ -5,6 +5,7 @@
 ## 特性
 
 - 订阅导入：URL 订阅、单条分享链接、本地文件；自动识别 base64 / Clash YAML / sing-box JSON / 纯链接列表
+- 订阅设置：地址、启用、自动更新间隔、UA、请求头、别名正则过滤、排序（名称/延迟）、指定核心、备注
 - 保留并标记机场的“剩余流量 / 套餐到期 / 导航页”等信息条目（ℹ 图标，可查看，不可连接、不参与测速）
 - 协议：vmess、vless（含 REALITY）、trojan、shadowsocks、hysteria2、tuic、anytls、socks、http、ssh
 - 三种核心：sing-box（默认）、Xray、mihomo，可在设置中切换

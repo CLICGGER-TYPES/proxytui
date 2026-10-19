@@ -183,7 +183,7 @@ fn update(url: Option<&str>) -> Result<()> {
         settings.fetch_timeout_secs,
     ))?;
     for sub in subs {
-        let parsed = rt.block_on(fetcher.fetch_and_parse(&sub.url, sub.user_agent.as_deref()))?;
+        let parsed = rt.block_on(fetcher.fetch_for_subscription(&sub))?;
         let mut updated = sub.clone();
         updated.node_count = parsed.nodes.len();
         updated.last_updated = Some(chrono::Utc::now());

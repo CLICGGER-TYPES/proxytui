@@ -44,6 +44,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Confirm => draw_confirm(frame, app, area),
         Mode::Settings => draw_settings(frame, app, area),
         Mode::Routing => draw_routing(frame, app, area),
+        Mode::SubEdit => draw_sub_edit(frame, app, area),
         Mode::PickGroup => draw_pick_group(frame, app, area),
         Mode::Normal => {}
     }
@@ -538,6 +539,15 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             "",
         ),
         Mode::PickGroup => (&[("j/k", "选择"), ("Enter", "确认"), ("Esc", "取消")], ""),
+        Mode::SubEdit => (
+            &[
+                ("j/k", "选择"),
+                ("Enter", "编辑/切换"),
+                ("←/→", "调整"),
+                ("Esc", "保存返回"),
+            ],
+            "",
+        ),
         Mode::Routing => (
             &[
                 ("j/k", "选择"),
@@ -558,6 +568,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                 ("n", "新建"),
                 ("r", "改名"),
                 ("d", "删除"),
+                ("e", "编辑订阅"),
                 ("u", "更新订阅"),
                 ("?" , "帮助"),
                 ("q", "退出"),
@@ -616,6 +627,19 @@ fn draw_input(frame: &mut Frame, app: &App) {
                 _ => " 重命名分组 ",
             },
             "输入分组名称",
+        ),
+        InputKind::SubField => (
+            match app.sub_field {
+                0 => " 订阅名称 ",
+                1 => " 订阅地址 ",
+                3 => " 自动更新间隔（小时，0=关闭） ",
+                4 => " User-Agent ",
+                5 => " 请求头 JSON（如 {\"X-Token\":\"abc\"}） ",
+                6 => " 别名过滤正则 ",
+                9 => " 备注 ",
+                _ => " 订阅字段 ",
+            },
+            "",
         ),
         InputKind::SettingValue => {
             use crate::app::SettingsField::*;
@@ -820,6 +844,102 @@ fn draw_routing(frame: &mut Frame, app: &App, area: Rect) {
         .highlight_symbol("▸ ");
     let mut state = ListState::default().with_selected(Some(app.routing_cursor));
     frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_sub_edit(frame: &mut Frame, app: &App, area: Rect) {
+    let area = centered(82, 16, area);
+    let Some(sub) = app.current_sub() else {
+        return;
+    };
+
+    let url = if sub.url.chars().count() > 42 {
+        format!("{}…", sub.url.chars().take(41).collect::<String>())
+    } else {
+        sub.url.clone()
+    };
+    let headers = if sub.headers.is_empty() {
+        "默认".to_string()
+    } else {
+        format!("{} 个", sub.headers.len())
+    };
+    let filter = if sub.filter.is_empty() {
+        "无".to_string()
+    } else {
+        sub.filter.clone()
+    };
+    let core = match sub.core {
+        None => "跟随全局".to_string(),
+        Some(c) => c.binary().to_string(),
+    };
+    let sort = match sub.sort {
+        pt_core::model::NodeSort::Name => "按名称",
+        pt_core::model::NodeSort::Latency => "按延迟",
+    };
+
+    let rows: Vec<(&str, String)> = vec![
+        ("名称", sub.name.clone()),
+        ("地址", url),
+        ("启用", if sub.enabled { "开启".into() } else { "关闭".into() }),
+        ("自动更新", format!("{} 小时（0=关闭）", sub.auto_update_hours)),
+        (
+            "User-Agent",
+            sub.user_agent
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "默认".into()),
+        ),
+        ("请求头", headers),
+        ("别名过滤", filter),
+        ("核心", core),
+        ("排序", sort.to_string()),
+        (
+            "备注",
+            if sub.memo.is_empty() {
+                "无".into()
+            } else {
+                sub.memo.clone()
+            },
+        ),
+    ];
+
+    let mut lines = vec![Line::from("")];
+    for (i, (name, value)) in rows.into_iter().enumerate() {
+        let selected = i == app.sub_edit_cursor;
+        let style = if selected {
+            Style::default().fg(TEXT).bg(SURFACE2)
+        } else {
+            Style::default().fg(TEXT)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(
+                if selected { " ▸ " } else { "   " },
+                Style::default().fg(if selected { ACCENT } else { BORDER }),
+            ),
+            Span::styled(format!(" {}", pad_label(name, 12)), Style::default().fg(MUTED)),
+            Span::styled(value, style),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        " j/k 选择   Enter 编辑/切换   ←/→ 调整   Esc 保存返回",
+        Style::default().fg(BORDER),
+    )));
+
+    frame.render_widget(Clear, area);
+    fill(area, frame);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title(Span::styled(
+                    format!(" 订阅设置 · {} ", sub.name),
+                    Style::default().fg(ACCENT),
+                ))
+                .border_style(Style::default().fg(ACCENT))
+                .padding(Padding::horizontal(1)),
+        ),
+        area,
+    );
 }
 
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
@@ -1074,6 +1194,12 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         key("m / x", "移动分组 / 移出手动分组"),
         key("d / o", "删除节点 / 按延迟排序"),
         key("/", "搜索节点"),
+        Line::from(""),
+        section("订阅设置（分组页 e）"),
+        key("j / k", "选择字段"),
+        key("Enter", "编辑文本 / 切换开关"),
+        key("← / →", "调整更新间隔、核心、排序"),
+        key("Esc", "保存并返回分组页"),
         Line::from(""),
         section("路由页（设置页 → 自定义规则）"),
         key("j / k / g / G", "选择规则"),

@@ -16,6 +16,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     app.settings_field = None;
                     app.input.clear();
                     app.mode = Mode::Settings;
+                } else if app.input_kind == InputKind::SubField {
+                    app.input.clear();
+                    app.mode = Mode::SubEdit;
                 } else {
                     app.mode = Mode::Normal;
                     if app.input_kind == InputKind::Search {
@@ -47,6 +50,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     InputKind::SettingValue => {
                         app.mode = Mode::Settings;
                         app.apply_setting_input(&text);
+                    }
+                    InputKind::SubField => {
+                        app.mode = Mode::SubEdit;
+                        app.apply_sub_input(&text);
                     }
                 }
             }
@@ -90,6 +97,21 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => app.confirm_delete(),
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => app.cancel_confirm(),
+            _ => {}
+        }
+        return;
+    }
+
+    if app.mode == Mode::SubEdit {
+        match key.code {
+            KeyCode::Esc => app.close_sub_edit(),
+            KeyCode::Char('j') | KeyCode::Down => app.sub_edit_down(),
+            KeyCode::Char('k') | KeyCode::Up => app.sub_edit_up(),
+            KeyCode::Char('g') | KeyCode::Home => app.sub_edit_top(),
+            KeyCode::Char('G') | KeyCode::End => app.sub_edit_bottom(),
+            KeyCode::Enter | KeyCode::Char(' ') => app.sub_edit_activate(),
+            KeyCode::Left | KeyCode::Char('h') => app.sub_edit_adjust(-1),
+            KeyCode::Right | KeyCode::Char('l') => app.sub_edit_adjust(1),
             _ => {}
         }
         return;
@@ -211,6 +233,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             app.input_kind = InputKind::GroupName;
             app.input.clear();
         }
+        KeyCode::Char('e') if groups_focus => app.open_sub_edit(),
         KeyCode::Char('d') if groups_focus => app.request_delete_group(),
         KeyCode::Char('u') if groups_focus => app.update_current_subscription(),
         // 节点页按键

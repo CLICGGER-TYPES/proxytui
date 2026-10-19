@@ -4,14 +4,24 @@ use serde_json::{Map, Value, json};
 
 /// 生成 sing-box 完整配置。
 pub fn singbox_config(node: &Node, s: &Settings) -> Result<String> {
-    let outbound = singbox_outbound(node)?;
+    let mut outbound = singbox_outbound(node)?;
+    if let Some(iface) = s.bind_interface.as_deref().filter(|x| !x.is_empty()) {
+        outbound["bind_interface"] = json!(iface);
+    }
 
-    let mut inbounds = vec![json!({
+    let mut mixed = json!({
         "type": "mixed",
         "tag": "mixed-in",
         "listen": s.listen_addr(),
         "listen_port": s.mixed_port,
-    })];
+    });
+    if let (Some(user), Some(pass)) = (
+        s.auth_user.as_deref().filter(|x| !x.is_empty()),
+        s.auth_pass.as_deref().filter(|x| !x.is_empty()),
+    ) {
+        mixed["users"] = json!([{ "username": user, "password": pass }]);
+    }
+    let mut inbounds = vec![mixed];
 
     if s.tun.enabled {
         inbounds.push(json!({
@@ -50,7 +60,7 @@ pub fn singbox_config(node: &Node, s: &Settings) -> Result<String> {
         "route": {
             "rules": rules,
             "final": final_out,
-            "auto_detect_interface": true,
+            "auto_detect_interface": s.bind_interface.is_none(),
         },
         "experimental": {
             "clash_api": {
@@ -381,14 +391,26 @@ pub fn xray_config(node: &Node, s: &Settings) -> Result<String> {
             "listen": s.listen_addr(),
             "port": s.mixed_port,
             "protocol": "socks",
-            "settings": { "udp": true, "auth": "noauth" }
+            "settings": {
+                "udp": s.udp,
+                "auth": if s.auth_user.is_some() { "password" } else { "noauth" },
+                "accounts": s.auth_user.as_ref().map(|u| vec![json!({
+                    "user": u,
+                    "pass": s.auth_pass.clone().unwrap_or_default()
+                })]).unwrap_or_default()
+            }
         }),
         json!({
             "tag": "http-in",
             "listen": s.listen_addr(),
             "port": http_port,
             "protocol": "http",
-            "settings": {}
+            "settings": {
+                "accounts": s.auth_user.as_ref().map(|u| vec![json!({
+                    "user": u,
+                    "pass": s.auth_pass.clone().unwrap_or_default()
+                })]).unwrap_or_default()
+            }
         }),
     ];
     if s.tun.enabled {
@@ -414,10 +436,17 @@ pub fn xray_config(node: &Node, s: &Settings) -> Result<String> {
             { "tag": "block", "protocol": "blackhole" }
         ],
         "routing": {
-            "domainStrategy": if s.mode == RouteMode::Rule { "IPIfNonMatch" } else { "AsIs" },
+            "domainStrategy": if s.mode == RouteMode::Rule { s.domain_strategy.xray() } else { "AsIs" },
             "rules": rules,
         }
     });
+    if let Some(iface) = s.bind_interface.as_deref().filter(|x| !x.is_empty()) {
+        if let Some(stream) = config["outbounds"][0].get_mut("streamSettings") {
+            stream["sockopt"] = json!({ "interface": iface });
+        } else {
+            config["outbounds"][0]["streamSettings"] = json!({ "sockopt": { "interface": iface } });
+        }
+    }
     if s.dns.enabled {
         config["dns"] = xray_dns(s);
     }
@@ -629,6 +658,15 @@ pub fn mihomo_config(node: &Node, s: &Settings) -> Result<String> {
     );
     root.insert("log-level".into(), json!(s.log_level));
     root.insert("ipv6".into(), json!(true));
+    if let (Some(user), Some(pass)) = (
+        s.auth_user.as_deref().filter(|x| !x.is_empty()),
+        s.auth_pass.as_deref().filter(|x| !x.is_empty()),
+    ) {
+        root.insert("authentication".into(), json!([format!("{user}:{pass}")]));
+    }
+    if let Some(iface) = s.bind_interface.as_deref().filter(|x| !x.is_empty()) {
+        root.insert("interface-name".into(), json!(iface));
+    }
     root.insert(
         "external-controller".into(),
         json!(format!("127.0.0.1:{}", s.api_port)),

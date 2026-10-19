@@ -35,6 +35,25 @@ pub enum ConnectStrategy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
+pub enum DomainStrategy {
+    #[default]
+    AsIs,
+    IpIfNonMatch,
+    IpOnDemand,
+}
+
+impl DomainStrategy {
+    pub fn xray(&self) -> &'static str {
+        match self {
+            Self::AsIs => "AsIs",
+            Self::IpIfNonMatch => "IPIfNonMatch",
+            Self::IpOnDemand => "IPOnDemand",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
 pub enum RouteMode {
     #[default]
     Rule,
@@ -181,6 +200,24 @@ pub struct Settings {
     /// sing-box 本地 rule-set 目录（运行时注入）
     #[serde(default)]
     pub ruleset_dir: String,
+    #[serde(default = "default_true")]
+    pub udp: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_pass: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_interface: Option<String>,
+    #[serde(default)]
+    pub domain_strategy: DomainStrategy,
+    #[serde(default = "default_bypass")]
+    pub system_proxy_bypass: Vec<String>,
+    #[serde(default)]
+    pub fragment: bool,
+    #[serde(default)]
+    pub geo_update_hours: u32,
+    #[serde(default)]
+    pub autostart: bool,
     pub log_level: String,
     pub test_url: String,
     /// 测速并发
@@ -203,6 +240,15 @@ impl Default for Settings {
             connect_strategy: ConnectStrategy::Manual,
             auto_connect: true,
             ruleset_dir: String::new(),
+            udp: true,
+            auth_user: None,
+            auth_pass: None,
+            bind_interface: None,
+            domain_strategy: DomainStrategy::AsIs,
+            system_proxy_bypass: default_bypass(),
+            fragment: false,
+            geo_update_hours: 0,
+            autostart: false,
             log_level: "info".into(),
             test_url: "http://cp.cloudflare.com/generate_204".into(),
             test_concurrency: 8,
@@ -213,6 +259,17 @@ impl Default for Settings {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_bypass() -> Vec<String> {
+    vec![
+        "localhost".into(),
+        "127.0.0.1".into(),
+        "::1".into(),
+        "10.0.0.0/8".into(),
+        "172.16.0.0/12".into(),
+        "192.168.0.0/16".into(),
+    ]
 }
 
 fn default_api_port() -> u16 {

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail};
+use pt_core::model::NodeSort;
 use pt_core::sub::{ParsedSubscription, parse_subscription};
 use pt_core::Subscription;
 use std::time::Duration;
@@ -17,13 +18,21 @@ impl Fetcher {
         Ok(Self { client })
     }
 
-    pub async fn fetch(&self, url: &str, ua: Option<&str>) -> Result<String> {
+    pub async fn fetch(
+        &self,
+        url: &str,
+        ua: Option<&str>,
+        headers: &std::collections::BTreeMap<String, String>,
+    ) -> Result<String> {
         if !url.starts_with("http://") && !url.starts_with("https://") {
             bail!("订阅地址必须是 http(s) URL");
         }
         let mut req = self.client.get(url);
         if let Some(ua) = ua {
             req = req.header(reqwest::header::USER_AGENT, ua);
+        }
+        for (k, v) in headers {
+            req = req.header(k.as_str(), v.as_str());
         }
         let resp = req.send().await.with_context(|| format!("请求订阅失败: {url}"))?;
         let status = resp.status();
@@ -38,8 +47,28 @@ impl Fetcher {
         url: &str,
         ua: Option<&str>,
     ) -> Result<ParsedSubscription> {
-        let text = self.fetch(url, ua).await?;
+        let text = self
+            .fetch(url, ua, &std::collections::BTreeMap::new())
+            .await?;
         parse_subscription(&text).context("解析订阅内容失败")
+    }
+
+    /// 按订阅配置拉取：自定义 UA / 请求头 / 别名正则过滤 / 排序。
+    pub async fn fetch_for_subscription(&self, sub: &Subscription) -> Result<ParsedSubscription> {
+        let text = self
+            .fetch(&sub.url, sub.user_agent.as_deref(), &sub.headers)
+            .await?;
+        let mut parsed = parse_subscription(&text).context("解析订阅内容失败")?;
+
+        if !sub.filter.trim().is_empty() {
+            let re = regex::Regex::new(&sub.filter)
+                .with_context(|| format!("别名过滤正则无效: {}", sub.filter))?;
+            parsed.nodes.retain(|n| re.is_match(&n.name));
+        }
+        if sub.sort == NodeSort::Name {
+            parsed.nodes.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        Ok(parsed)
     }
 }
 
