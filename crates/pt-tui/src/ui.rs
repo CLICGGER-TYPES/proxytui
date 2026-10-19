@@ -51,6 +51,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::DnsEdit => draw_dns_edit(frame, app, area),
         Mode::Connections => draw_connections(frame, app, area),
         Mode::Share => draw_share(frame, app, area),
+        Mode::ChainPick => draw_chain_pick(frame, app, area),
         Mode::PickGroup => draw_pick_group(frame, app, area),
         Mode::Normal => {}
     }
@@ -587,6 +588,10 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         ),
         Mode::PickGroup => (&[("j/k", "选择"), ("Enter", "确认"), ("Esc", "取消")], ""),
         Mode::Share => (&[("Esc", "关闭")], ""),
+        Mode::ChainPick => (
+            &[("j/k", "选择"), ("Enter", "确定"), ("x", "清除"), ("Esc", "返回")],
+            "",
+        ),
         Mode::Connections => (
             &[("j/k", "选择"), ("d", "关闭连接"), ("Esc", "返回")],
             "",
@@ -942,6 +947,37 @@ fn draw_routing(frame: &mut Frame, app: &App, area: Rect) {
         .highlight_style(Style::default().bg(SURFACE2))
         .highlight_symbol("▸ ");
     let mut state = ListState::default().with_selected(Some(app.routing_cursor));
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_chain_pick(frame: &mut Frame, app: &App, area: Rect) {
+    let height = area.height.saturating_sub(4).clamp(8, 24);
+    let area = centered(72, height, area);
+    let title = if app.chain_target == 0 { " 前置节点 " } else { " 落地节点 " };
+
+    let mut items: Vec<ListItem> = Vec::new();
+    for n in app.chain_candidates() {
+        let selected = app.settings.chain_prev == Some(n.id) || app.settings.chain_next == Some(n.id);
+        items.push(ListItem::new(Line::from(vec![
+            Span::styled(if selected { "● " } else { "  " }, Style::default().fg(ACCENT)),
+            Span::styled(display_name(&n.name), Style::default().fg(TEXT)),
+            Span::styled(format!("  {}", n.protocol.scheme()), Style::default().fg(MUTED)),
+        ])));
+    }
+
+    frame.render_widget(Clear, area);
+    fill(area, frame);
+    let list = List::new(items)
+        .block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title(Span::styled(title, Style::default().fg(ACCENT)))
+                .border_style(Style::default().fg(ACCENT))
+                .padding(Padding::horizontal(1)),
+        )
+        .highlight_style(Style::default().bg(SURFACE2))
+        .highlight_symbol("▸ ");
+    let mut state = ListState::default().with_selected(Some(app.chain_cursor));
     frame.render_stateful_widget(list, area, &mut state);
 }
 
@@ -1512,6 +1548,26 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                 vec![
                     Span::styled(app.settings.domain_strategy.xray(), Style::default().fg(ACCENT)),
                     Span::styled("  ←/→（Xray）", Style::default().fg(BORDER)),
+                ],
+            ),
+            ChainPrev => (
+                "前置节点".into(),
+                vec![
+                    Span::styled(
+                        app.chain_prev().map(|n| n.name).unwrap_or_else(|| "无".into()),
+                        Style::default().fg(TEXT),
+                    ),
+                    Span::styled("  Enter 选择", Style::default().fg(BORDER)),
+                ],
+            ),
+            ChainNext => (
+                "落地节点".into(),
+                vec![
+                    Span::styled(
+                        app.chain_next().map(|n| n.name).unwrap_or_else(|| "无".into()),
+                        Style::default().fg(TEXT),
+                    ),
+                    Span::styled("  Enter 选择", Style::default().fg(BORDER)),
                 ],
             ),
             DnsEnabled => ("DNS 启用".into(), vec![onoff(app.settings.dns.enabled), adj()]),

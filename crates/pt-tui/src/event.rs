@@ -122,6 +122,18 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.mode == Mode::ChainPick {
+        match key.code {
+            KeyCode::Esc => app.mode = Mode::Settings,
+            KeyCode::Char('j') | KeyCode::Down => app.chain_down(),
+            KeyCode::Char('k') | KeyCode::Up => app.chain_up(),
+            KeyCode::Enter => app.chain_select(),
+            KeyCode::Char('x') | KeyCode::Backspace => app.chain_clear(),
+            _ => {}
+        }
+        return;
+    }
+
     if app.mode == Mode::Share {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => app.mode = Mode::Normal,

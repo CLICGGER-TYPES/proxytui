@@ -4,6 +4,15 @@ use serde_json::{Map, Value, json};
 
 /// 生成 sing-box 完整配置。
 pub fn singbox_config(node: &Node, s: &Settings) -> Result<String> {
+    singbox_config_chain(node, None, None, s)
+}
+
+pub fn singbox_config_chain(
+    node: &Node,
+    prev: Option<&Node>,
+    next: Option<&Node>,
+    s: &Settings,
+) -> Result<String> {
     let mut outbound = singbox_outbound(node)?;
     if let Some(iface) = s.bind_interface.as_deref().filter(|x| !x.is_empty()) {
         outbound["bind_interface"] = json!(iface);
@@ -11,6 +20,27 @@ pub fn singbox_config(node: &Node, s: &Settings) -> Result<String> {
     if s.fragment && outbound.get("tls").is_some() {
         outbound["tls"]["fragment"] = json!(true);
     }
+
+    // 链式代理：app -> prev -> selected -> next -> target
+    let mut outbounds: Vec<Value> = Vec::new();
+    if let Some(next) = next.filter(|n| n.id != node.id) {
+        let mut n = singbox_outbound(next)?;
+        n["tag"] = json!("proxy");
+        n["detour"] = json!("chain-node");
+        outbounds.push(n);
+        outbound["tag"] = json!("chain-node");
+    } else {
+        outbound["tag"] = json!("proxy");
+    }
+    if let Some(prev) = prev.filter(|n| n.id != node.id) {
+        outbound["detour"] = json!("prev");
+        let mut p = singbox_outbound(prev)?;
+        p["tag"] = json!("prev");
+        outbounds.push(p);
+    }
+    outbounds.push(outbound);
+    outbounds.push(json!({ "type": "direct", "tag": "direct" }));
+    outbounds.push(json!({ "type": "block", "tag": "block" }));
 
     let mut mixed = json!({
         "type": "mixed",
@@ -70,11 +100,7 @@ pub fn singbox_config(node: &Node, s: &Settings) -> Result<String> {
             "timestamp": true,
         },
         "inbounds": inbounds,
-        "outbounds": [
-            outbound,
-            { "type": "direct", "tag": "direct" },
-            { "type": "block", "tag": "block" },
-        ],
+        "outbounds": outbounds,
         "route": {
             "rules": rules,
             "final": final_out,
@@ -400,7 +426,16 @@ mod tests {
 
 /// 生成 Xray 完整配置。混合端口拆成 socks(mixed_port) + http(mixed_port+1)。
 pub fn xray_config(node: &Node, s: &Settings) -> Result<String> {
-    let outbound = xray_outbound(node)?;
+    xray_config_chain(node, None, None, s)
+}
+
+pub fn xray_config_chain(
+    node: &Node,
+    prev: Option<&Node>,
+    next: Option<&Node>,
+    s: &Settings,
+) -> Result<String> {
+    let mut outbound = xray_outbound(node)?;
     let http_port = s.mixed_port.saturating_add(1);
 
     let mut inbounds = vec![
@@ -469,16 +504,32 @@ pub fn xray_config(node: &Node, s: &Settings) -> Result<String> {
         }));
     }
 
+    let mut outbounds: Vec<Value> = Vec::new();
+    if let Some(next) = next.filter(|n| n.id != node.id) {
+        let mut n = xray_outbound(next)?;
+        n["tag"] = json!("proxy");
+        n["proxySettings"] = json!({ "tag": "chain-node" });
+        outbounds.push(n);
+        outbound["tag"] = json!("chain-node");
+    } else {
+        outbound["tag"] = json!("proxy");
+    }
+    if let Some(prev) = prev.filter(|n| n.id != node.id) {
+        outbound["proxySettings"] = json!({ "tag": "prev" });
+        let mut p = xray_outbound(prev)?;
+        p["tag"] = json!("prev");
+        outbounds.push(p);
+    }
+    outbounds.push(outbound);
+    outbounds.push(json!({ "tag": "direct", "protocol": "freedom" }));
+    outbounds.push(json!({ "tag": "block", "protocol": "blackhole" }));
+
     let rules = xray_rules(s);
 
     let mut config = json!({
         "log": { "loglevel": if s.log_level == "warn" { "warning" } else { &s.log_level } },
         "inbounds": inbounds,
-        "outbounds": [
-            outbound,
-            { "tag": "direct", "protocol": "freedom" },
-            { "tag": "block", "protocol": "blackhole" }
-        ],
+        "outbounds": outbounds,
         "routing": {
             "domainStrategy": if s.mode == RouteMode::Rule { s.domain_strategy.xray() } else { "AsIs" },
             "rules": rules,
@@ -687,7 +738,33 @@ fn xray_stream(node: &Node) -> Result<Option<Value>> {
 
 /// 生成 mihomo (Clash Meta) 配置。输出 YAML。
 pub fn mihomo_config(node: &Node, s: &Settings) -> Result<String> {
-    let proxy = mihomo_proxy(node)?;
+    mihomo_config_chain(node, None, None, s)
+}
+
+pub fn mihomo_config_chain(
+    node: &Node,
+    prev: Option<&Node>,
+    next: Option<&Node>,
+    s: &Settings,
+) -> Result<String> {
+    let mut proxy = mihomo_proxy(node)?;
+    let mut proxies_list: Vec<Value> = Vec::new();
+    if let Some(next) = next.filter(|n| n.id != node.id) {
+        let mut n = mihomo_proxy(next)?;
+        n["name"] = json!("proxy");
+        n["dialer-proxy"] = json!("chain-node");
+        proxies_list.push(n);
+        proxy["name"] = json!("chain-node");
+    } else {
+        proxy["name"] = json!("proxy");
+    }
+    if let Some(prev) = prev.filter(|n| n.id != node.id) {
+        proxy["dialer-proxy"] = json!("prev");
+        let mut p = mihomo_proxy(prev)?;
+        p["name"] = json!("prev");
+        proxies_list.push(p);
+    }
+    proxies_list.push(proxy);
 
     let mut root = Map::new();
     root.insert("mixed-port".into(), json!(s.mixed_port));
@@ -716,7 +793,7 @@ pub fn mihomo_config(node: &Node, s: &Settings) -> Result<String> {
         json!(format!("127.0.0.1:{}", s.api_port)),
     );
     root.insert("secret".into(), json!(""));
-    root.insert("proxies".into(), json!([proxy]));
+    root.insert("proxies".into(), Value::Array(proxies_list));
     root.insert(
         "proxy-groups".into(),
         json!([{

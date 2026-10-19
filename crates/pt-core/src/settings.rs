@@ -226,6 +226,12 @@ pub struct Settings {
     /// TUI 启动时自动恢复上次节点
     #[serde(default = "default_true")]
     pub auto_connect: bool,
+    /// 链式代理：前置节点
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_prev: Option<uuid::Uuid>,
+    /// 链式代理：落地节点
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_next: Option<uuid::Uuid>,
     /// sing-box 本地 rule-set 目录（运行时注入）
     #[serde(default)]
     pub ruleset_dir: String,
@@ -280,6 +286,8 @@ impl Default for Settings {
             routing: RoutingSettings::default(),
             connect_strategy: ConnectStrategy::Manual,
             auto_connect: true,
+            chain_prev: None,
+            chain_next: None,
             ruleset_dir: String::new(),
             udp: true,
             auth_user: None,

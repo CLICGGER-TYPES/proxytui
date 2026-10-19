@@ -26,6 +26,7 @@ pub enum Mode {
     DnsEdit,
     Connections,
     Share,
+    ChainPick,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +69,8 @@ pub enum SettingsField {
     TestUrl,
     Concurrency,
     SystemProxy,
+    ChainPrev,
+    ChainNext,
     DnsEnabled,
     DnsDirect,
     DnsRemote,
@@ -119,7 +122,7 @@ impl SettingsCategory {
     pub fn fields(self) -> &'static [SettingsField] {
         use SettingsField::*;
         match self {
-            Self::Basic => &[Core, Strategy, AutoConnect, SystemProxy],
+            Self::Basic => &[Core, Strategy, AutoConnect, SystemProxy, ChainPrev, ChainNext],
             Self::Network => &[
                 MixedPort,
                 ApiPort,
@@ -252,6 +255,8 @@ pub struct App {
     pub node_traffic: HashMap<Uuid, (u64, u64)>,
     pub sub_traffic: HashMap<Uuid, (u64, u64)>,
     pub share_link: String,
+    pub chain_target: usize,
+    pub chain_cursor: usize,
     geo_dir: PathBuf,
     geo_rx: Option<mpsc::Receiver<std::result::Result<(), String>>>,
     geo_inflight: bool,
@@ -373,6 +378,8 @@ impl App {
             node_traffic: HashMap::new(),
             sub_traffic: HashMap::new(),
             share_link: String::new(),
+            chain_target: 0,
+            chain_cursor: 0,
             geo_dir: geo_dir.clone(),
             geo_rx: None,
             geo_inflight: false,
@@ -793,14 +800,30 @@ impl App {
             self.init_supervisor();
         }
 
+        let prev = self.chain_prev();
+        let next = self.chain_next();
         let Some(sup) = self.supervisor.as_mut() else {
             bail!("core 未就绪");
         };
-
         let config = match self.settings.core {
-            CoreKind::SingBox => singbox_config(node, &self.settings)?,
-            CoreKind::Xray => pt_core::config::xray_config(node, &self.settings)?,
-            CoreKind::Mihomo => pt_core::config::mihomo_config(node, &self.settings)?,
+            CoreKind::SingBox => pt_core::config::singbox_config_chain(
+                node,
+                prev.as_ref(),
+                next.as_ref(),
+                &self.settings,
+            )?,
+            CoreKind::Xray => pt_core::config::xray_config_chain(
+                node,
+                prev.as_ref(),
+                next.as_ref(),
+                &self.settings,
+            )?,
+            CoreKind::Mihomo => pt_core::config::mihomo_config_chain(
+                node,
+                prev.as_ref(),
+                next.as_ref(),
+                &self.settings,
+            )?,
         };
 
         sup.write_and_check(&config)?;
@@ -1285,6 +1308,68 @@ impl App {
         });
     }
 
+    fn chain_node(&self, id: Option<Uuid>) -> Option<Node> {
+        id.and_then(|id| self.nodes.iter().find(|n| n.id == id && !n.info).cloned())
+    }
+
+    pub fn chain_prev(&self) -> Option<Node> {
+        self.chain_node(self.settings.chain_prev)
+    }
+
+    pub fn chain_next(&self) -> Option<Node> {
+        self.chain_node(self.settings.chain_next)
+    }
+
+    pub fn open_chain_pick(&mut self, target: usize) {
+        self.chain_target = target;
+        self.chain_cursor = 0;
+        self.mode = Mode::ChainPick;
+    }
+
+    pub fn chain_candidates(&self) -> Vec<&Node> {
+        self.nodes.iter().filter(|n| !n.info).collect()
+    }
+
+    pub fn chain_down(&mut self) {
+        if self.chain_cursor + 1 < self.chain_candidates().len() {
+            self.chain_cursor += 1;
+        }
+    }
+
+    pub fn chain_up(&mut self) {
+        self.chain_cursor = self.chain_cursor.saturating_sub(1);
+    }
+
+    pub fn chain_select(&mut self) {
+        let candidates = self.chain_candidates();
+        let Some(node) = candidates.get(self.chain_cursor).map(|n| (*n).clone()) else {
+            return;
+        };
+        if self.chain_target == 0 {
+            self.settings.chain_prev = Some(node.id);
+        } else {
+            self.settings.chain_next = Some(node.id);
+        }
+        self.save_settings();
+        self.mode = Mode::Settings;
+        self.set_status(format!(
+            "{}节点: {}",
+            if self.chain_target == 0 { "前置" } else { "落地" },
+            node.name
+        ));
+    }
+
+    pub fn chain_clear(&mut self) {
+        if self.chain_target == 0 {
+            self.settings.chain_prev = None;
+        } else {
+            self.settings.chain_next = None;
+        }
+        self.save_settings();
+        self.mode = Mode::Settings;
+        self.set_status("链式节点已清除");
+    }
+
     pub fn open_settings(&mut self) {
         self.settings_category = self.settings_category.min(SettingsCategory::ALL.len() - 1);
         self.settings_cursor = 0;
@@ -1573,6 +1658,8 @@ impl App {
             SettingsField::TestUrl => self.begin_setting_input(SettingsField::TestUrl),
             SettingsField::Concurrency => self.begin_setting_input(SettingsField::Concurrency),
             SettingsField::SystemProxy => self.cycle_system_proxy(),
+            SettingsField::ChainPrev => self.open_chain_pick(0),
+            SettingsField::ChainNext => self.open_chain_pick(1),
             SettingsField::EditConfig => self.request_edit(),
         }
     }
@@ -1651,6 +1738,7 @@ impl App {
                 self.save_settings();
             }
             SettingsField::SystemProxy => self.cycle_system_proxy(),
+            SettingsField::ChainPrev | SettingsField::ChainNext => {}
             SettingsField::TestUrl | SettingsField::EditConfig => {}
         }
     }

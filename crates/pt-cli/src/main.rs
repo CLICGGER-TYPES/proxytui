@@ -73,6 +73,12 @@ enum Cmd {
         /// 节点名称或 ID 前缀，默认第一个
         #[arg(long)]
         node: Option<String>,
+        /// 前置节点（名称或 ID 前缀）
+        #[arg(long)]
+        prev: Option<String>,
+        /// 落地节点（名称或 ID 前缀）
+        #[arg(long)]
+        next: Option<String>,
     },
     /// 用 $EDITOR 编辑节点（JSON）
     Edit {
@@ -99,7 +105,7 @@ fn main() -> Result<()> {
         Cmd::Daemon => daemon(),
         Cmd::Service => service(),
         Cmd::Selftest { what } => selftest(&what),
-        Cmd::Render { core, node } => render(&core, node.as_deref()),
+        Cmd::Render { core, node, prev, next } => render(&core, node.as_deref(), prev.as_deref(), next.as_deref()),
         Cmd::Edit { node } => edit(&node),
         Cmd::Doctor => doctor(),
     }
@@ -470,7 +476,12 @@ fn geo_update() -> Result<()> {
     Ok(())
 }
 
-fn render(core: &str, target: Option<&str>) -> Result<()> {
+fn render(
+    core: &str,
+    target: Option<&str>,
+    prev: Option<&str>,
+    next: Option<&str>,
+) -> Result<()> {
     let store = open_store()?;
     let mut settings = settings_with_rulesets(&store)?;
     let nodes = store.nodes()?;
@@ -481,16 +492,28 @@ fn render(core: &str, target: Option<&str>) -> Result<()> {
             .with_context(|| format!("找不到节点: {t}"))?,
         None => nodes.first().context("没有节点，请先 import")?,
     };
+    let find = |t: Option<&str>| -> Result<Option<&pt_core::Node>> {
+        match t {
+            None => Ok(None),
+            Some(t) => nodes
+                .iter()
+                .find(|n| n.name == t || n.id.to_string().starts_with(t))
+                .map(Some)
+                .with_context(|| format!("找不到节点: {t}")),
+        }
+    };
+    let prev = find(prev)?;
+    let next = find(next)?;
     let config = match core {
         "xray" => {
             settings.core = pt_core::settings::CoreKind::Xray;
-            pt_core::config::xray_config(node, &settings)?
+            pt_core::config::xray_config_chain(node, prev, next, &settings)?
         }
         "mihomo" => {
             settings.core = pt_core::settings::CoreKind::Mihomo;
-            pt_core::config::mihomo_config(node, &settings)?
+            pt_core::config::mihomo_config_chain(node, prev, next, &settings)?
         }
-        _ => pt_core::config::singbox_config(node, &settings)?,
+        _ => pt_core::config::singbox_config_chain(node, prev, next, &settings)?,
     };
     println!("{config}");
     Ok(())
