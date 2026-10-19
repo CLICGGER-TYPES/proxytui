@@ -132,6 +132,7 @@ pub const SETTINGS_ITEMS: usize = 26;
 pub enum GroupOp {
     Create,
     Rename,
+    Memo,
 }
 
 pub struct AutoEvent {
@@ -954,6 +955,7 @@ impl App {
                     kind: GroupKind::Manual,
                     node_ids: Vec::new(),
                     auto: None,
+                    memo: String::new(),
                 };
                 match self.store.upsert_group(&group) {
                     Ok(_) => {
@@ -968,6 +970,20 @@ impl App {
                         self.set_status(format!("已新建分组: {name}"));
                     }
                     Err(e) => self.set_error(format!("新建分组失败: {e}")),
+                }
+            }
+            Some(GroupOp::Memo) => {
+                if let GroupFilter::Manual(id) = self.highlighted_filter() {
+                    if let Some(group) = self.manual_groups.iter_mut().find(|g| g.id == id) {
+                        group.memo = name.to_string();
+                        match self.store.upsert_group(group) {
+                            Ok(_) => {
+                                let _ = self.reload();
+                                self.set_status("分组备注已保存");
+                            }
+                            Err(e) => self.set_error(format!("保存备注失败: {e}")),
+                        }
+                    }
                 }
             }
             Some(GroupOp::Rename) => match self.highlighted_filter() {
@@ -1869,6 +1885,25 @@ impl App {
             .unwrap_or(self.group_filter)
     }
 
+    pub fn edit_highlighted_group(&mut self) {
+        match self.highlighted_filter() {
+            GroupFilter::Sub(_) => self.open_sub_edit(),
+            GroupFilter::Manual(id) => {
+                let memo = self
+                    .manual_groups
+                    .iter()
+                    .find(|g| g.id == id)
+                    .map(|g| g.memo.clone())
+                    .unwrap_or_default();
+                self.group_op = Some(GroupOp::Memo);
+                self.input_kind = InputKind::GroupName;
+                self.input = memo;
+                self.mode = Mode::Input;
+            }
+            GroupFilter::All => self.set_error("“全部”分组没有备注"),
+        }
+    }
+
     pub fn open_sub_edit(&mut self) {
         let GroupFilter::Sub(id) = self.highlighted_filter() else {
             self.set_error("请选中一个订阅分组");
@@ -1898,7 +1933,7 @@ impl App {
     }
 
     pub fn sub_edit_down(&mut self) {
-        if self.sub_edit_cursor + 1 < 10 {
+        if self.sub_edit_cursor + 1 < 11 {
             self.sub_edit_cursor += 1;
         }
     }
@@ -1912,18 +1947,18 @@ impl App {
     }
 
     pub fn sub_edit_bottom(&mut self) {
-        self.sub_edit_cursor = 9;
+        self.sub_edit_cursor = 10;
     }
 
     pub fn sub_edit_adjust(&mut self, delta: i32) {
         let Some(mut sub) = self.current_sub() else { return };
         match self.sub_edit_cursor {
-            2 => sub.enabled = !sub.enabled,
-            3 => {
+            3 => sub.enabled = !sub.enabled,
+            4 => {
                 let v = sub.auto_update_hours as i32 + delta;
                 sub.auto_update_hours = v.clamp(0, 24 * 30) as u32;
             }
-            7 => {
+            8 => {
                 sub.core = match sub.core {
                     None => Some(CoreKind::SingBox),
                     Some(CoreKind::SingBox) => Some(CoreKind::Xray),
@@ -1931,7 +1966,7 @@ impl App {
                     Some(CoreKind::Mihomo) => None,
                 };
             }
-            8 => {
+            9 => {
                 sub.sort = match sub.sort {
                     NodeSort::Name => NodeSort::Latency,
                     NodeSort::Latency => NodeSort::Name,
@@ -1947,11 +1982,12 @@ impl App {
         match self.sub_edit_cursor {
             0 => self.begin_sub_input(&sub.name),
             1 => self.begin_sub_input(&sub.url),
-            2 | 3 | 7 | 8 => self.sub_edit_adjust(1),
-            4 => self.begin_sub_input(sub.user_agent.as_deref().unwrap_or("")),
-            5 => self.begin_sub_input(&serde_json::to_string(&sub.headers).unwrap_or_default()),
-            6 => self.begin_sub_input(&sub.filter),
-            9 => self.begin_sub_input(&sub.memo),
+            2 => self.begin_sub_input(&sub.more_urls.join("\n")),
+            3 | 4 | 8 | 9 => self.sub_edit_adjust(1),
+            5 => self.begin_sub_input(sub.user_agent.as_deref().unwrap_or("")),
+            6 => self.begin_sub_input(&serde_json::to_string(&sub.headers).unwrap_or_default()),
+            7 => self.begin_sub_input(&sub.filter),
+            10 => self.begin_sub_input(&sub.memo),
             _ => {}
         }
     }
@@ -1980,35 +2016,47 @@ impl App {
                 }
                 sub.url = text.trim().to_string();
             }
-            3 => match text.trim().parse::<u32>() {
+            2 => {
+                let urls: Vec<String> = text
+                    .split([',', '\n'])
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if urls.iter().any(|u| !u.starts_with("http://") && !u.starts_with("https://")) {
+                    self.set_error("额外地址必须是 http(s) URL");
+                    return;
+                }
+                sub.more_urls = urls;
+            }
+            4 => match text.trim().parse::<u32>() {
                 Ok(h) => sub.auto_update_hours = h.min(24 * 30),
                 Err(_) => {
                     self.set_error("更新间隔必须是小时数");
                     return;
                 }
             },
-            4 => {
+            5 => {
                 sub.user_agent = if text.trim().is_empty() {
                     None
                 } else {
                     Some(text.trim().to_string())
                 }
             }
-            5 => match serde_json::from_str::<std::collections::BTreeMap<String, String>>(text) {
+            6 => match serde_json::from_str::<std::collections::BTreeMap<String, String>>(text) {
                 Ok(h) => sub.headers = h,
                 Err(e) => {
                     self.set_error(format!("请求头 JSON 无效: {e}"));
                     return;
                 }
             },
-            6 => {
+            7 => {
                 if !text.trim().is_empty() && regex::Regex::new(text).is_err() {
                     self.set_error("别名过滤正则无效");
                     return;
                 }
                 sub.filter = text.trim().to_string();
             }
-            9 => sub.memo = text.to_string(),
+            10 => sub.memo = text.to_string(),
             _ => {}
         }
         self.save_sub(sub);

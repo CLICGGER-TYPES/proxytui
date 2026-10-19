@@ -192,14 +192,31 @@ fn draw_groups(frame: &mut Frame, app: &App, area: Rect) {
             } else {
                 Style::default().fg(TEXT)
             };
-            Line::from(vec![
+            let memo = match g.filter {
+                crate::app::GroupFilter::Manual(id) => app
+                    .manual_groups
+                    .iter()
+                    .find(|x| x.id == id)
+                    .map(|x| x.memo.clone())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            let mut spans = vec![
                 Span::styled(
                     format!("{icon} "),
                     Style::default().fg(if active { ACCENT } else { MUTED }),
                 ),
                 Span::styled(g.label.clone(), name_style),
                 Span::styled(format!("  {}", g.count), Style::default().fg(MUTED)),
-            ])
+            ];
+            if !memo.is_empty() {
+                let short: String = memo.chars().take(12).collect();
+                spans.push(Span::styled(
+                    format!("  {}", short),
+                    Style::default().fg(BORDER),
+                ));
+            }
+            Line::from(spans)
         })
         .collect();
 
@@ -675,6 +692,7 @@ fn draw_input(frame: &mut Frame, app: &App) {
         InputKind::GroupName => (
             match app.group_op {
                 Some(GroupOp::Create) => " 新建分组 ",
+                Some(GroupOp::Memo) => " 分组备注 ",
                 _ => " 重命名分组 ",
             },
             "输入分组名称",
@@ -702,11 +720,13 @@ fn draw_input(frame: &mut Frame, app: &App) {
             match app.sub_field {
                 0 => " 订阅名称 ",
                 1 => " 订阅地址 ",
-                3 => " 自动更新间隔（小时，0=关闭） ",
-                4 => " User-Agent ",
-                5 => " 请求头 JSON（如 {\"X-Token\":\"abc\"}） ",
-                6 => " 别名过滤正则 ",
-                9 => " 备注 ",
+                2 => " 更多订阅地址（逗号或换行分隔） ",
+                3 => " 启用 ",
+                4 => " 自动更新间隔（小时，0=关闭） ",
+                5 => " User-Agent ",
+                6 => " 请求头 JSON（如 {\"X-Token\":\"abc\"}） ",
+                7 => " 别名过滤正则 ",
+                10 => " 备注 ",
                 _ => " 订阅字段 ",
             },
             "",
@@ -1210,9 +1230,15 @@ fn draw_sub_edit(frame: &mut Frame, app: &App, area: Rect) {
         pt_core::model::NodeSort::Latency => "按延迟",
     };
 
+    let more = if sub.more_urls.is_empty() {
+        "无".to_string()
+    } else {
+        format!("{} 个", sub.more_urls.len())
+    };
     let rows: Vec<(&str, String)> = vec![
         ("名称", sub.name.clone()),
         ("地址", url),
+        ("更多地址", more),
         ("启用", if sub.enabled { "开启".into() } else { "关闭".into() }),
         ("自动更新", format!("{} 小时（0=关闭）", sub.auto_update_hours)),
         (

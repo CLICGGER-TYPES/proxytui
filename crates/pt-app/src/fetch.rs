@@ -55,10 +55,43 @@ impl Fetcher {
 
     /// 按订阅配置拉取：自定义 UA / 请求头 / 别名正则过滤 / 排序。
     pub async fn fetch_for_subscription(&self, sub: &Subscription) -> Result<ParsedSubscription> {
-        let text = self
-            .fetch(&sub.url, sub.user_agent.as_deref(), &sub.headers)
-            .await?;
-        let mut parsed = parse_subscription(&text).context("解析订阅内容失败")?;
+        let mut urls = vec![sub.url.clone()];
+        urls.extend(
+            sub.more_urls
+                .iter()
+                .map(|u| u.trim().to_string())
+                .filter(|u| !u.is_empty()),
+        );
+
+        let mut parsed = ParsedSubscription::default();
+        let mut seen = std::collections::HashSet::new();
+        let mut succeeded = 0usize;
+        for url in &urls {
+            match self
+                .fetch(url, sub.user_agent.as_deref(), &sub.headers)
+                .await
+                .and_then(|text| parse_subscription(&text).context("解析订阅内容失败"))
+            {
+                Ok(mut part) => {
+                    succeeded += 1;
+                    for n in part.nodes.drain(..) {
+                        if seen.insert(n.fingerprint()) {
+                            parsed.nodes.push(n);
+                        }
+                    }
+                    for w in part.warnings {
+                        parsed.warnings.push(format!("{url}: {w}"));
+                    }
+                }
+                Err(e) => parsed.warnings.push(format!("{url}: {e}")),
+            }
+        }
+        if succeeded == 0 {
+            anyhow::bail!(
+                "所有订阅地址都失败: {}",
+                parsed.warnings.join("; ")
+            );
+        }
 
         if !sub.filter.trim().is_empty() {
             let re = regex::Regex::new(&sub.filter)

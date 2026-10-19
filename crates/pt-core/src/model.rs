@@ -270,6 +270,8 @@ pub struct Group {
     /// Auto 组：按延迟自动选优的参数
     #[serde(default)]
     pub auto: Option<AutoGroup>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub memo: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -292,6 +294,9 @@ pub struct Subscription {
     pub id: Uuid,
     pub name: String,
     pub url: String,
+    /// 额外订阅地址，拉取时合并
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_urls: Vec<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// 自动更新间隔（小时），0 表示关闭
@@ -332,6 +337,7 @@ impl Subscription {
             id: Uuid::new_v4(),
             name: name.into(),
             url: url.into(),
+            more_urls: Vec::new(),
             enabled: true,
             auto_update_hours: 24,
             last_updated: None,

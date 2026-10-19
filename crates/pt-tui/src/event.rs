@@ -314,7 +314,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             app.input_kind = InputKind::GroupName;
             app.input.clear();
         }
-        KeyCode::Char('e') if groups_focus => app.open_sub_edit(),
+        KeyCode::Char('e') if groups_focus => app.edit_highlighted_group(),
         KeyCode::Char('d') if groups_focus => app.request_delete_group(),
         KeyCode::Char('u') if groups_focus => app.update_current_subscription(),
         // 节点页按键
