@@ -1022,6 +1022,16 @@ fn singbox_route(s: &Settings) -> (Vec<Value>, Vec<Value>) {
         rules.push(Value::Object(m));
     }
 
+    // 广告拦截在自定义规则之后、“绕过大陆”之前
+    let ads_path = dir.join("geosite-ads.srs");
+    if s.routing.block_ads && ads_path.exists() {
+        sets.push(json!({
+            "type": "local", "tag": "geosite-ads", "format": "binary",
+            "path": ads_path.to_string_lossy()
+        }));
+        rules.push(json!({ "rule_set": ["geosite-ads"], "outbound": "block" }));
+    }
+
     // 自定义规则优先于“绕过大陆”，允许用户覆盖国内域名/IP 的处理
     if cn_sets {
         sets.push(json!({
@@ -1132,6 +1142,15 @@ fn xray_rules(s: &Settings) -> Vec<Value> {
         rules.push(Value::Object(m));
     }
 
+    // 广告拦截在自定义规则之后、“绕过大陆”之前
+    if s.routing.block_ads {
+        rules.push(json!({
+            "type": "field",
+            "domain": ["geosite:category-ads-all"],
+            "outboundTag": "block"
+        }));
+    }
+
     // 自定义规则优先，最后才是绕过大陆
     if s.routing.cn_direct {
         rules.push(json!({
@@ -1217,6 +1236,11 @@ fn mihomo_rules(s: &Settings) -> Vec<Value> {
             rules.push(json!(format!("PROCESS-NAME,{proc_name},{action}")));
         }
     }
+    // 广告拦截在自定义规则之后、“绕过大陆”之前
+    if s.routing.block_ads {
+        rules.push(json!("GEOSITE,category-ads-all,REJECT"));
+    }
+
     // 自定义规则优先，最后才是绕过大陆
     if s.routing.cn_direct {
         rules.push(json!("GEOSITE,cn,DIRECT"));

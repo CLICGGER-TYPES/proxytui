@@ -19,6 +19,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 } else if app.input_kind == InputKind::SubField {
                     app.input.clear();
                     app.mode = Mode::SubEdit;
+                } else if app.input_kind == InputKind::RuleField {
+                    app.input.clear();
+                    app.mode = Mode::RuleEdit;
                 } else {
                     app.mode = Mode::Normal;
                     if app.input_kind == InputKind::Search {
@@ -54,6 +57,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     InputKind::SubField => {
                         app.mode = Mode::SubEdit;
                         app.apply_sub_input(&text);
+                    }
+                    InputKind::RuleField => {
+                        app.mode = Mode::RuleEdit;
+                        app.apply_rule_input(&text);
                     }
                 }
             }
@@ -102,6 +109,21 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.mode == Mode::RuleEdit {
+        match key.code {
+            KeyCode::Esc => app.close_rule_edit(),
+            KeyCode::Char('j') | KeyCode::Down => app.rule_edit_down(),
+            KeyCode::Char('k') | KeyCode::Up => app.rule_edit_up(),
+            KeyCode::Char('g') | KeyCode::Home => app.rule_edit_top(),
+            KeyCode::Char('G') | KeyCode::End => app.rule_edit_bottom(),
+            KeyCode::Enter | KeyCode::Char(' ') => app.rule_edit_activate(),
+            KeyCode::Left | KeyCode::Char('h') => app.rule_edit_adjust(-1),
+            KeyCode::Right | KeyCode::Char('l') => app.rule_edit_adjust(1),
+            _ => {}
+        }
+        return;
+    }
+
     if app.mode == Mode::SubEdit {
         match key.code {
             KeyCode::Esc => app.close_sub_edit(),
@@ -125,6 +147,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Char('g') | KeyCode::Home => app.routing_top(),
             KeyCode::Char('G') | KeyCode::End => app.routing_bottom(),
             KeyCode::Enter | KeyCode::Char('e') => app.routing_edit(),
+            KeyCode::Char('E') => app.routing_edit_json(),
             KeyCode::Char('n') => app.routing_new(),
             KeyCode::Char('d') => app.routing_delete(),
             KeyCode::Char(' ') => app.routing_toggle(),

@@ -137,6 +137,9 @@ pub struct RouteRule {
 pub struct RoutingSettings {
     /// 预置：国内域名/IP 直连
     pub cn_direct: bool,
+    /// 预置：广告域名拦截
+    #[serde(default)]
+    pub block_ads: bool,
     /// 未命中规则时的动作
     pub final_action: RouteAction,
     #[serde(default)]
@@ -147,6 +150,7 @@ impl Default for RoutingSettings {
     fn default() -> Self {
         Self {
             cn_direct: true,
+            block_ads: false,
             final_action: RouteAction::Proxy,
             rules: Vec::new(),
         }

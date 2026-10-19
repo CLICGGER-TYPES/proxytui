@@ -22,6 +22,7 @@ pub enum Mode {
     PickGroup,
     Routing,
     SubEdit,
+    RuleEdit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,7 @@ pub enum InputKind {
     GroupName,
     SettingValue,
     SubField,
+    RuleField,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,13 +45,15 @@ pub enum SettingsField {
     ApiPort,
     RouteMode,
     CnDirect,
+    BlockAds,
     Rules,
+    DomainStrategy,
     TestUrl,
     Concurrency,
     EditConfig,
 }
 
-pub const SETTINGS_ITEMS: usize = 12;
+pub const SETTINGS_ITEMS: usize = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupOp {
@@ -123,6 +127,9 @@ pub struct App {
     pub sub_edit_id: Option<Uuid>,
     pub sub_edit_cursor: usize,
     pub sub_field: usize,
+    pub rule_edit_idx: Option<usize>,
+    pub rule_edit_cursor: usize,
+    pub rule_field: usize,
 
     pub mode: Mode,
     pub input_kind: InputKind,
@@ -176,6 +183,11 @@ impl App {
                 ruleset_error = Some(e.to_string());
             }
         }
+        if settings.routing.block_ads {
+            if let Err(e) = pt_app::ruleset::ensure_ads(&ruleset_dir) {
+                ruleset_error = Some(e.to_string());
+            }
+        }
         let run_dir = cache_dir.join("run");
         let last_node = store
             .meta_get("last_node")
@@ -219,6 +231,9 @@ impl App {
             sub_edit_id: None,
             sub_edit_cursor: 0,
             sub_field: 0,
+            rule_edit_idx: None,
+            rule_edit_cursor: 0,
+            rule_field: 0,
             mode: Mode::Normal,
             input_kind: InputKind::Import,
             input: String::new(),
@@ -1088,9 +1103,11 @@ impl App {
             5 => SettingsField::ApiPort,
             6 => SettingsField::RouteMode,
             7 => SettingsField::CnDirect,
-            8 => SettingsField::Rules,
-            9 => SettingsField::TestUrl,
-            10 => SettingsField::Concurrency,
+            8 => SettingsField::BlockAds,
+            9 => SettingsField::Rules,
+            10 => SettingsField::DomainStrategy,
+            11 => SettingsField::TestUrl,
+            12 => SettingsField::Concurrency,
             _ => SettingsField::EditConfig,
         }
     }
@@ -1104,6 +1121,8 @@ impl App {
             SettingsField::Tun => self.toggle_tun(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
             SettingsField::RouteMode => self.cycle_route_mode(),
+            SettingsField::BlockAds => self.toggle_block_ads(),
+            SettingsField::DomainStrategy => self.cycle_domain_strategy(),
             SettingsField::Rules => self.open_routing(),
             SettingsField::MixedPort => self.begin_setting_input(SettingsField::MixedPort),
             SettingsField::ApiPort => self.begin_setting_input(SettingsField::ApiPort),
@@ -1122,6 +1141,8 @@ impl App {
             SettingsField::Tun => self.toggle_tun(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
             SettingsField::RouteMode => self.cycle_route_mode(),
+            SettingsField::BlockAds => self.toggle_block_ads(),
+            SettingsField::DomainStrategy => self.cycle_domain_strategy(),
             SettingsField::Rules => {}
             SettingsField::MixedPort => {
                 let v = self.settings.mixed_port as i32 + delta;
@@ -1215,6 +1236,36 @@ impl App {
         ));
     }
 
+    pub fn cycle_domain_strategy(&mut self) {
+        self.settings.domain_strategy = match self.settings.domain_strategy {
+            pt_core::settings::DomainStrategy::AsIs => pt_core::settings::DomainStrategy::IpIfNonMatch,
+            pt_core::settings::DomainStrategy::IpIfNonMatch => pt_core::settings::DomainStrategy::IpOnDemand,
+            pt_core::settings::DomainStrategy::IpOnDemand => pt_core::settings::DomainStrategy::AsIs,
+        };
+        self.save_settings();
+        self.set_status(format!(
+            "域名解析策略（Xray）: {}",
+            self.settings.domain_strategy.xray()
+        ));
+    }
+
+    pub fn toggle_block_ads(&mut self) {
+        let enable = !self.settings.routing.block_ads;
+        if enable {
+            let dir = PathBuf::from(&self.settings.ruleset_dir);
+            if let Err(e) = pt_app::ruleset::ensure_ads(&dir) {
+                self.set_error(format!("广告规则集下载失败: {e}"));
+                return;
+            }
+        }
+        self.settings.routing.block_ads = enable;
+        self.save_settings();
+        self.set_status(format!(
+            "广告拦截已{}",
+            if enable { "开启" } else { "关闭" }
+        ));
+    }
+
     pub fn open_routing(&mut self) {
         if self.routing_cursor >= self.settings.routing.rules.len() {
             self.routing_cursor = self.settings.routing.rules.len().saturating_sub(1);
@@ -1267,14 +1318,129 @@ impl App {
         });
         self.routing_cursor = idx;
         self.save_settings();
-        self.pending_edit = Some(EditTarget::Rule(idx));
-        self.set_status("新建规则，编辑后保存");
+        self.open_rule_edit(idx);
     }
 
     pub fn routing_edit(&mut self) {
         if self.routing_cursor < self.settings.routing.rules.len() {
+            self.open_rule_edit(self.routing_cursor);
+        }
+    }
+
+    pub fn routing_edit_json(&mut self) {
+        if self.routing_cursor < self.settings.routing.rules.len() {
             self.pending_edit = Some(EditTarget::Rule(self.routing_cursor));
         }
+    }
+
+    pub fn open_rule_edit(&mut self, idx: usize) {
+        self.rule_edit_idx = Some(idx);
+        self.rule_edit_cursor = 0;
+        self.mode = Mode::RuleEdit;
+    }
+
+    fn current_rule(&self) -> Option<pt_core::settings::RouteRule> {
+        self.rule_edit_idx
+            .and_then(|i| self.settings.routing.rules.get(i).cloned())
+    }
+
+    fn save_rule(&mut self, idx: usize, rule: pt_core::settings::RouteRule) {
+        if let Some(slot) = self.settings.routing.rules.get_mut(idx) {
+            *slot = rule;
+            self.save_settings();
+            self.set_status("规则已保存");
+        }
+    }
+
+    pub fn rule_edit_down(&mut self) {
+        if self.rule_edit_cursor + 1 < 7 {
+            self.rule_edit_cursor += 1;
+        }
+    }
+
+    pub fn rule_edit_up(&mut self) {
+        self.rule_edit_cursor = self.rule_edit_cursor.saturating_sub(1);
+    }
+
+    pub fn rule_edit_top(&mut self) {
+        self.rule_edit_cursor = 0;
+    }
+
+    pub fn rule_edit_bottom(&mut self) {
+        self.rule_edit_cursor = 6;
+    }
+
+    pub fn rule_edit_adjust(&mut self, delta: i32) {
+        let Some(idx) = self.rule_edit_idx else { return };
+        let Some(mut rule) = self.current_rule() else { return };
+        match self.rule_edit_cursor {
+            1 => rule.enabled = !rule.enabled,
+            2 => {
+                rule.action = match (rule.action, delta > 0) {
+                    (pt_core::settings::RouteAction::Direct, true) => pt_core::settings::RouteAction::Proxy,
+                    (pt_core::settings::RouteAction::Proxy, true) => pt_core::settings::RouteAction::Block,
+                    (pt_core::settings::RouteAction::Block, true) => pt_core::settings::RouteAction::Direct,
+                    (pt_core::settings::RouteAction::Direct, false) => pt_core::settings::RouteAction::Block,
+                    (pt_core::settings::RouteAction::Proxy, false) => pt_core::settings::RouteAction::Direct,
+                    (pt_core::settings::RouteAction::Block, false) => pt_core::settings::RouteAction::Proxy,
+                };
+            }
+            _ => return,
+        }
+        self.save_rule(idx, rule);
+    }
+
+    pub fn rule_edit_activate(&mut self) {
+        let Some(rule) = self.current_rule() else { return };
+        match self.rule_edit_cursor {
+            0 => self.begin_rule_input(rule.name),
+            1 | 2 => self.rule_edit_adjust(1),
+            3 => self.begin_rule_input(rule.domains.join(",")),
+            4 => self.begin_rule_input(rule.ip_cidrs.join(",")),
+            5 => self.begin_rule_input(rule.ports.join(",")),
+            6 => self.begin_rule_input(rule.process.unwrap_or_default()),
+            _ => {}
+        }
+    }
+
+    fn begin_rule_input(&mut self, value: String) {
+        self.rule_field = self.rule_edit_cursor;
+        self.input = value;
+        self.input_kind = InputKind::RuleField;
+        self.mode = Mode::Input;
+    }
+
+    pub fn apply_rule_input(&mut self, text: &str) {
+        let Some(idx) = self.rule_edit_idx else { return };
+        let Some(mut rule) = self.current_rule() else { return };
+        let split = |s: &str| {
+            s.split(',')
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+        };
+        match self.rule_field {
+            0 => {
+                if text.trim().is_empty() {
+                    self.set_error("规则名称不能为空");
+                    return;
+                }
+                rule.name = text.trim().to_string();
+            }
+            3 => rule.domains = split(text),
+            4 => rule.ip_cidrs = split(text),
+            5 => rule.ports = split(text),
+            6 => {
+                rule.process = Some(text.trim().to_string()).filter(|s| !s.is_empty());
+            }
+            _ => {}
+        }
+        self.save_rule(idx, rule);
+    }
+
+    pub fn close_rule_edit(&mut self) {
+        self.rule_edit_idx = None;
+        self.mode = Mode::Routing;
     }
 
     pub fn routing_delete(&mut self) {

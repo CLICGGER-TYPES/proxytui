@@ -45,6 +45,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Settings => draw_settings(frame, app, area),
         Mode::Routing => draw_routing(frame, app, area),
         Mode::SubEdit => draw_sub_edit(frame, app, area),
+        Mode::RuleEdit => draw_rule_edit(frame, app, area),
         Mode::PickGroup => draw_pick_group(frame, app, area),
         Mode::Normal => {}
     }
@@ -539,6 +540,15 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             "",
         ),
         Mode::PickGroup => (&[("j/k", "选择"), ("Enter", "确认"), ("Esc", "取消")], ""),
+        Mode::RuleEdit => (
+            &[
+                ("j/k", "选择"),
+                ("Enter", "编辑/切换"),
+                ("←/→", "开关/动作"),
+                ("Esc", "返回规则列表"),
+            ],
+            "",
+        ),
         Mode::SubEdit => (
             &[
                 ("j/k", "选择"),
@@ -627,6 +637,17 @@ fn draw_input(frame: &mut Frame, app: &App) {
                 _ => " 重命名分组 ",
             },
             "输入分组名称",
+        ),
+        InputKind::RuleField => (
+            match app.rule_field {
+                0 => " 规则名称 ",
+                3 => " 域名（逗号分隔） ",
+                4 => " IP / CIDR（逗号分隔） ",
+                5 => " 端口（逗号分隔） ",
+                6 => " 进程名 ",
+                _ => " 规则字段 ",
+            },
+            "",
         ),
         InputKind::SubField => (
             match app.sub_field {
@@ -748,17 +769,21 @@ fn draw_routing(frame: &mut Frame, app: &App, area: Rect) {
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(ACCENT))
         .title(Line::from(vec![
-            Span::styled(" 路由规则 ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                " 路由规则 ",
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(
                 format!(
-                    "({}) · {} · 绕过大陆{} ",
+                    "({}) · {} · 绕过大陆{} · 广告拦截{} ",
                     app.settings.routing.rules.len(),
                     match app.settings.mode {
                         pt_core::settings::RouteMode::Rule => "规则",
                         pt_core::settings::RouteMode::Global => "全局",
                         pt_core::settings::RouteMode::Direct => "直连",
                     },
-                    if app.settings.routing.cn_direct { "开" } else { "关" }
+                    if app.settings.routing.cn_direct { "开" } else { "关" },
+                    if app.settings.routing.block_ads { "开" } else { "关" }
                 ),
                 Style::default().fg(MUTED),
             ),
@@ -844,6 +869,77 @@ fn draw_routing(frame: &mut Frame, app: &App, area: Rect) {
         .highlight_symbol("▸ ");
     let mut state = ListState::default().with_selected(Some(app.routing_cursor));
     frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_rule_edit(frame: &mut Frame, app: &App, area: Rect) {
+    let area = centered(82, 14, area);
+    let Some(idx) = app.rule_edit_idx else { return };
+    let Some(rule) = app.settings.routing.rules.get(idx) else { return };
+
+    let action = match rule.action {
+        pt_core::settings::RouteAction::Direct => ("DIRECT", GREEN),
+        pt_core::settings::RouteAction::Proxy => ("PROXY", ACCENT),
+        pt_core::settings::RouteAction::Block => ("BLOCK", RED),
+    };
+    let list = |v: &Vec<String>| {
+        if v.is_empty() {
+            "无".to_string()
+        } else {
+            v.join(",")
+        }
+    };
+    let rows: Vec<(&str, String, Option<Color>)> = vec![
+        ("名称", rule.name.clone(), None),
+        ("启用", if rule.enabled { "开启".into() } else { "关闭".into() }, None),
+        ("动作", action.0.to_string(), Some(action.1)),
+        ("域名", list(&rule.domains), None),
+        ("IP/CIDR", list(&rule.ip_cidrs), None),
+        ("端口", list(&rule.ports), None),
+        (
+            "进程",
+            rule.process.clone().unwrap_or_else(|| "无".into()),
+            None,
+        ),
+    ];
+
+    let mut lines = vec![Line::from("")];
+    for (i, (name, value, color)) in rows.into_iter().enumerate() {
+        let selected = i == app.rule_edit_cursor;
+        lines.push(Line::from(vec![
+            Span::styled(
+                if selected { " ▸ " } else { "   " },
+                Style::default().fg(if selected { ACCENT } else { BORDER }),
+            ),
+            Span::styled(format!(" {}", pad_label(name, 10)), Style::default().fg(MUTED)),
+            Span::styled(
+                value,
+                Style::default()
+                    .fg(color.unwrap_or(TEXT))
+                    .bg(if selected { SURFACE2 } else { BG }),
+            ),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        " j/k 选择   Enter 编辑/切换   ←/→ 开关/动作   Esc 返回",
+        Style::default().fg(BORDER),
+    )));
+
+    frame.render_widget(Clear, area);
+    fill(area, frame);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title(Span::styled(
+                    format!(" 编辑规则 · {} ", rule.name),
+                    Style::default().fg(ACCENT),
+                ))
+                .border_style(Style::default().fg(ACCENT))
+                .padding(Padding::horizontal(1)),
+        ),
+        area,
+    );
 }
 
 fn draw_sub_edit(frame: &mut Frame, app: &App, area: Rect) {
@@ -943,7 +1039,7 @@ fn draw_sub_edit(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
-    let area = centered(80, 18, area);
+    let area = centered(80, 19, area);
 
     let label = |k: &str| Span::styled(format!(" {}", pad_label(k, 12)), Style::default().fg(MUTED));
     let onoff = |b: bool| {
@@ -1021,6 +1117,13 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
         ],
     ));
     rows.push((
+        "广告拦截".into(),
+        vec![
+            onoff(app.settings.routing.block_ads),
+            Span::styled("  ←/→ 切换", Style::default().fg(BORDER)),
+        ],
+    ));
+    rows.push((
         "自定义规则".into(),
         vec![
             Span::styled(
@@ -1035,6 +1138,16 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
     } else {
         app.settings.test_url.clone()
     };
+    rows.push((
+        "域名解析".into(),
+        vec![
+            Span::styled(
+                app.settings.domain_strategy.xray(),
+                Style::default().fg(ACCENT),
+            ),
+            Span::styled("  ←/→ 切换（仅 Xray）", Style::default().fg(BORDER)),
+        ],
+    ));
     rows.push((
         "测速 URL".into(),
         vec![
@@ -1201,9 +1314,16 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         key("← / →", "调整更新间隔、核心、排序"),
         key("Esc", "保存并返回分组页"),
         Line::from(""),
+        section("规则编辑（路由页 Enter/e）"),
+        key("j / k", "选择字段"),
+        key("Enter", "编辑文本 / 切换开关"),
+        key("← / →", "切换启用、动作"),
+        key("Esc", "保存并返回规则列表"),
+        Line::from(""),
         section("路由页（设置页 → 自定义规则）"),
         key("j / k / g / G", "选择规则"),
-        key("n / e", "新建 / 编辑规则 JSON"),
+        key("n / e", "新建 / 编辑规则（表单）"),
+        key("E", "用 JSON 编辑规则"),
         key("Space", "启用 / 禁用"),
         key("J / K", "下移 / 上移规则"),
         key("d", "删除规则"),

@@ -2,6 +2,15 @@ use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::time::Duration;
 
+const ADS: (&str, &[&str]) = (
+    "geosite-ads.srs",
+    &[
+        "https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-category-ads-all.srs",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
+        "https://ghproxy.net/https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
+    ],
+);
+
 const FILES: &[(&str, &[&str])] = &[
     (
         "geosite-cn.srs",
@@ -24,7 +33,15 @@ const FILES: &[(&str, &[&str])] = &[
 ];
 
 /// 确保 sing-box 的 CN rule-set 已缓存。返回是否可用。
+pub fn ensure_ads(dir: &Path) -> Result<bool> {
+    ensure_files(dir, &[ADS])
+}
+
 pub fn ensure_cn(dir: &Path) -> Result<bool> {
+    ensure_files(dir, FILES)
+}
+
+fn ensure_files(dir: &Path, files: &[(&str, &[&str])]) -> Result<bool> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("创建 ruleset 目录失败: {}", dir.display()))?;
 
@@ -32,7 +49,7 @@ pub fn ensure_cn(dir: &Path) -> Result<bool> {
         .enable_all()
         .build()?;
 
-    for (name, urls) in FILES {
+    for (name, urls) in files {
         let dest = dir.join(name);
         if dest.metadata().map(|m| m.len() > 0).unwrap_or(false) {
             continue;
