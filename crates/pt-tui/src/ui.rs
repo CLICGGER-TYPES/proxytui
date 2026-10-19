@@ -40,7 +40,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     match app.mode {
         Mode::Input => draw_input(frame, app),
-        Mode::Help => draw_help(frame, area),
+        Mode::Help => draw_help(frame, app, area),
         Mode::Confirm => draw_confirm(frame, app, area),
         Mode::Settings => draw_settings(frame, app, area),
         Mode::PickGroup => draw_pick_group(frame, app, area),
@@ -526,7 +526,7 @@ fn draw_logs(frame: &mut Frame, app: &App, area: Rect) {
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let (hints, tab_hint): (&[(&str, &str)], &str) = match app.mode {
         Mode::Input => (&[("Enter", "确认"), ("Esc", "取消")], ""),
-        Mode::Help => (&[("任意键", "关闭")], ""),
+        Mode::Help => (&[("j/k", "滚动"), ("Esc", "关闭")], ""),
         Mode::Settings => (
             &[
                 ("c", "core"),
@@ -562,7 +562,8 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                 ("m", "分组"),
                 ("d", "删除"),
                 ("i", "导入"),
-                ("?" , "帮助"),
+                ("?", "帮助"),
+                (",", "设置"),
                 ("q", "退出"),
             ],
             "Tab 分组",
@@ -838,53 +839,76 @@ fn draw_pick_group(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-fn draw_help(frame: &mut Frame, area: Rect) {
-    let area = centered(58, 21, area);
+fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
     let key = |k: &'static str, d: &'static str| {
         Line::from(vec![
-            Span::styled(format!(" {k:<10}"), Style::default().fg(ACCENT)),
+            Span::styled(format!(" {k:<14}"), Style::default().fg(ACCENT)),
             Span::styled(d, Style::default().fg(TEXT)),
         ])
     };
+    let section = |t: &'static str| {
+        Line::from(Span::styled(
+            t,
+            Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
+        ))
+    };
     let text = vec![
         Line::from(""),
-        Line::from(Span::styled(
-            "键盘操作",
-            Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-        key("j / k", "上下移动"),
-        key("g / G", "顶部 / 底部"),
-        key("Tab", "切换分组 / 节点"),
-        key("Enter", "连接选中节点"),
-        key("s", "断开"),
-        key("R", "重启 core"),
-        key("o", "按延迟排序 / 恢复"),
-        key("C", "循环切换内核"),
-        key("t / T", "测速选中 / 当前分组（节点页）"),
-        key("i", "导入链接或订阅"),
-        key("/", "搜索"),
-        key("e", "编辑节点配置"),
-        key("n / r", "新建分组 / 重命名"),
-        key("m", "移动节点到其他分组（节点页）"),
-        key("x", "从当前手动分组移出"),
-        key("u", "更新订阅（分组页）"),
-        key("d", "删除（分组页删组 / 节点页删节点）"),
-        key(",", "设置（策略 / TUN / core）"),
+        section("全局"),
+        key("Tab", "切换 分组页 / 节点页"),
+        key(",", "设置页（core / 策略 / TUN / 直连）"),
+        key("s / R / C", "断开 / 重启 core / 切换内核"),
         key("L", "显示 / 隐藏日志"),
-        key("q", "退出"),
+        key("?", "打开 / 关闭帮助"),
+        key("q", "退出（停止 core）"),
+        Line::from(""),
+        section("分组页"),
+        key("j / k / g / G", "移动"),
+        key("Enter", "进入分组，切到节点页"),
+        key("n / r", "新建分组 / 重命名"),
+        key("d / u", "删除分组或订阅 / 更新订阅"),
+        Line::from(""),
+        section("节点页"),
+        key("j / k / g / G", "移动"),
+        key("Enter", "连接选中节点"),
+        key("t / T", "测速选中 / 当前分组全部"),
+        key("e", "编辑节点配置"),
+        key("m / x", "移动分组 / 移出手动分组"),
+        key("d / o", "删除节点 / 按延迟排序"),
+        key("/", "搜索节点"),
+        Line::from(""),
+        section("设置页（, 打开）"),
+        key("c / s / t", "core / 连接策略 / TUN"),
+        key("g / a", "国内直连 / 启动自动连接"),
+        key("e", "编辑完整配置"),
+        key("Esc", "关闭设置"),
+        Line::from(""),
+        Line::from(Span::styled(
+            "j/k 滚动   Esc 关闭",
+            Style::default().fg(BORDER),
+        )),
     ];
+
+    let max_h = area.height.saturating_sub(2).max(6);
+    let wanted = text.len() as u16 + 2;
+    let h = wanted.min(max_h);
+    let area = centered(66, h, area);
+    let view = (h.saturating_sub(2)) as usize;
+    let max_scroll = text.len().saturating_sub(view) as u16;
+    let scroll = app.help_scroll.min(max_scroll);
 
     frame.render_widget(Clear, area);
     fill(area, frame);
     frame.render_widget(
-        Paragraph::new(text).block(
-            Block::bordered()
-                .border_type(BorderType::Rounded)
-                .title(Span::styled(" 帮助 ", Style::default().fg(ACCENT)))
-                .border_style(Style::default().fg(ACCENT))
-                .padding(Padding::horizontal(1)),
-        ),
+        Paragraph::new(text)
+            .scroll((scroll, 0))
+            .block(
+                Block::bordered()
+                    .border_type(BorderType::Rounded)
+                    .title(Span::styled(" 帮助 ", Style::default().fg(ACCENT)))
+                    .border_style(Style::default().fg(ACCENT))
+                    .padding(Padding::horizontal(1)),
+            ),
         area,
     );
 }

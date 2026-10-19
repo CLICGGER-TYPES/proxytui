@@ -91,6 +91,7 @@ pub struct App {
     pub pending_move_node: Option<Uuid>,
     pending_fastest: bool,
     pub sort_latency: bool,
+    pub help_scroll: u16,
 
     pub mode: Mode,
     pub input_kind: InputKind,
@@ -179,6 +180,7 @@ impl App {
             pending_move_node: None,
             pending_fastest: false,
             sort_latency: false,
+            help_scroll: 0,
             mode: Mode::Normal,
             input_kind: InputKind::Import,
             input: String::new(),
@@ -1054,11 +1056,13 @@ impl App {
 
     /// 单个节点真实测速（后台执行，不阻塞界面）。
     pub fn test_selected(&mut self) {
+        // 光标落在订阅信息条目上时，自动跳到最近的真实节点
+        self.ensure_selectable();
         let Some(node) = self.selected_node().cloned() else {
             return;
         };
         if node.info {
-            self.set_error("这是订阅信息条目，请用 j/k 选真实节点再测速");
+            self.set_error("当前分组没有可测速的真实节点");
             return;
         }
         self.start_tests(vec![node]);

@@ -53,7 +53,14 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     }
 
     if app.mode == Mode::Help {
-        app.mode = Mode::Normal;
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => app.mode = Mode::Normal,
+            KeyCode::Char('j') | KeyCode::Down => app.help_scroll = app.help_scroll.saturating_add(1),
+            KeyCode::Char('k') | KeyCode::Up => app.help_scroll = app.help_scroll.saturating_sub(1),
+            KeyCode::Char('g') | KeyCode::Home => app.help_scroll = 0,
+            KeyCode::Char('G') | KeyCode::End => app.help_scroll = u16::MAX / 2,
+            _ => {}
+        }
         return;
     }
 
@@ -95,7 +102,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
 
     match key.code {
         KeyCode::Char('q') => app.should_quit = true,
-        KeyCode::Char('?') => app.mode = Mode::Help,
+        KeyCode::Char('?') => {
+            app.help_scroll = 0;
+            app.mode = Mode::Help;
+        }
         KeyCode::Char(',') => app.mode = Mode::Settings,
         KeyCode::Char('L') => app.show_logs = !app.show_logs,
         KeyCode::Char('i') => {
