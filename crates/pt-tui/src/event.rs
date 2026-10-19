@@ -2,6 +2,12 @@ use crate::app::{App, GroupOp, InputKind, Mode};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 pub fn handle_key(app: &mut App, key: KeyEvent) {
+    // Ctrl+C 在任何页面都退出，交给退出清理逻辑处理
+    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
+        app.should_quit = true;
+        return;
+    }
+
     // 输入模式优先
     if app.mode == Mode::Input {
         match key.code {
@@ -227,9 +233,6 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('t') | KeyCode::Char('T') | KeyCode::Char('e') | KeyCode::Char('m')
         | KeyCode::Char('x') | KeyCode::Char('o') | KeyCode::Char('/') => {
             app.set_error("先按 Tab 切到节点页再操作节点");
-        }
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.should_quit = true;
         }
         _ => {}
     }
