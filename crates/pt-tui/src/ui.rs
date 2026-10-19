@@ -448,7 +448,8 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("Enter", "连接"),
             ("t/T", "测速"),
             ("e", "编辑"),
-            ("n/r", "新组/改名"),
+            ("n/N", "新组/策略组"),
+            ("r", "改名"),
             ("a/x", "加/移"),
             ("i", "导入"),
             (",", "设置"),
@@ -482,10 +483,10 @@ fn draw_input(frame: &mut Frame, app: &App) {
         ),
         InputKind::Search => (" 搜索 ", "节点名称或服务器关键字"),
         InputKind::GroupName => (
-            if app.group_op == Some(GroupOp::Create) {
-                " 新建分组 "
-            } else {
-                " 重命名分组 "
+            match app.group_op {
+                Some(GroupOp::Create) => " 新建分组 ",
+                Some(GroupOp::CreateAuto) => " 新建策略组 ",
+                _ => " 重命名分组 ",
             },
             "输入分组名称",
         ),

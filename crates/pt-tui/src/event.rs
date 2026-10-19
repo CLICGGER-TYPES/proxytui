@@ -114,6 +114,12 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('T') => app.test_all(),
         KeyCode::Char('u') => app.update_current_subscription(),
         KeyCode::Char('d') => app.request_delete(),
+        KeyCode::Char('N') => {
+            app.group_op = Some(GroupOp::CreateAuto);
+            app.mode = Mode::Input;
+            app.input_kind = InputKind::GroupName;
+            app.input.clear();
+        }
         KeyCode::Char('n') => {
             app.group_op = Some(GroupOp::Create);
             app.mode = Mode::Input;
@@ -146,7 +152,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             if groups_focus {
                 app.apply_group()
             } else {
-                app.connect_selected()
+                app.activate_selected()
             }
         }
         KeyCode::Char('s') => app.disconnect(),

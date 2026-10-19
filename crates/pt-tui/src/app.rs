@@ -29,6 +29,7 @@ pub enum InputKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupOp {
     Create,
+    CreateAuto,
     Rename,
 }
 
@@ -43,6 +44,7 @@ pub enum GroupFilter {
     AllSubs,
     Sub(Uuid),
     Manual(Uuid),
+    Auto(Uuid),
     Local,
 }
 
@@ -87,6 +89,7 @@ pub struct App {
     pub group_op: Option<GroupOp>,
     /// 最近一次选中的手动分组，按 a 时作为加入目标
     pub target_group: Option<Uuid>,
+    auto_connect_group: Option<Uuid>,
 
     pub mode: Mode,
     pub input_kind: InputKind,
@@ -156,6 +159,7 @@ impl App {
             manual_groups,
             group_op: None,
             target_group: None,
+            auto_connect_group: None,
             mode: Mode::Normal,
             input_kind: InputKind::Import,
             input: String::new(),
@@ -271,11 +275,18 @@ impl App {
                 .iter()
                 .filter(|n| group.node_ids.contains(&n.id))
                 .count();
-            groups.push(GroupEntry {
-                label: group.name.clone(),
-                filter: GroupFilter::Manual(group.id),
-                count,
-            });
+            match group.kind {
+                GroupKind::Auto => groups.push(GroupEntry {
+                    label: format!("⚡ {}", group.name),
+                    filter: GroupFilter::Auto(group.id),
+                    count,
+                }),
+                _ => groups.push(GroupEntry {
+                    label: group.name.clone(),
+                    filter: GroupFilter::Manual(group.id),
+                    count,
+                }),
+            }
         }
         let local = self
             .nodes
@@ -314,7 +325,7 @@ impl App {
                     &n.source,
                     pt_core::NodeSource::Subscription { sub_id, .. } if *sub_id == sub
                 ),
-                GroupFilter::Manual(id) => self
+                GroupFilter::Manual(id) | GroupFilter::Auto(id) => self
                     .manual_groups
                     .iter()
                     .find(|g| g.id == id)
@@ -384,6 +395,51 @@ impl App {
     }
 
     // ------------------------------------------------------------ actions
+
+    pub fn activate_selected(&mut self) {
+        if let GroupFilter::Auto(id) = self.group_filter {
+            self.connect_auto(id);
+        } else {
+            self.connect_selected();
+        }
+    }
+
+    fn connect_auto(&mut self, id: Uuid) {
+        let Some(group) = self.manual_groups.iter().find(|g| g.id == id) else {
+            self.set_error("策略组不存在");
+            return;
+        };
+        let members: Vec<Node> = self
+            .nodes
+            .iter()
+            .filter(|n| group.node_ids.contains(&n.id) && !n.info)
+            .cloned()
+            .collect();
+        if members.is_empty() {
+            self.set_error("策略组没有节点，先按 a 加入");
+            return;
+        }
+        let best = members
+            .iter()
+            .filter_map(|n| {
+                self.latency
+                    .get(&n.id)
+                    .and_then(|x| *x)
+                    .map(|ms| (n.clone(), ms))
+            })
+            .min_by_key(|(_, ms)| *ms);
+        if let Some((node, ms)) = best {
+            self.auto_connect_group = None;
+            self.set_status(format!("自动选择 {} ({} ms)", node.name, ms));
+            if let Err(e) = self.connect(&node) {
+                self.set_error(format!("连接失败: {e}"));
+            }
+        } else {
+            self.auto_connect_group = Some(id);
+            self.start_tests(members);
+            self.set_status("策略组测速中，完成后自动连接…");
+        }
+    }
 
     pub fn connect_selected(&mut self) {
         let Some(node) = self.selected_node().cloned() else {
@@ -543,7 +599,7 @@ impl App {
                 .cloned()
                 .collect(),
             GroupFilter::AllSubs => self.subscriptions.clone(),
-            GroupFilter::Manual(_) | GroupFilter::Local => {
+            GroupFilter::Manual(_) | GroupFilter::Auto(_) | GroupFilter::Local => {
                 self.set_error("当前分组没有订阅可更新");
                 return;
             }
@@ -577,17 +633,36 @@ impl App {
         }
         let op = self.group_op.take();
         match op {
-            Some(GroupOp::Create) => {
+            Some(GroupOp::Create) | Some(GroupOp::CreateAuto) => {
+                let auto = matches!(op, Some(GroupOp::CreateAuto));
+                let node_ids = if auto {
+                    self.visible
+                        .iter()
+                        .filter_map(|i| self.nodes.get(*i))
+                        .filter(|n| !n.info)
+                        .map(|n| n.id)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let group = Group {
                     id: Uuid::new_v4(),
                     name: name.to_string(),
-                    kind: GroupKind::Manual,
-                    node_ids: Vec::new(),
-                    auto: None,
+                    kind: if auto { GroupKind::Auto } else { GroupKind::Manual },
+                    node_ids,
+                    auto: auto.then(|| pt_core::AutoGroup {
+                        test_url: self.settings.test_url.clone(),
+                        interval_secs: 0,
+                        tolerance_ms: 0,
+                    }),
                 };
                 match self.store.upsert_group(&group) {
                     Ok(_) => {
-                        self.group_filter = GroupFilter::Manual(group.id);
+                        self.group_filter = if auto {
+                            GroupFilter::Auto(group.id)
+                        } else {
+                            GroupFilter::Manual(group.id)
+                        };
                         self.target_group = Some(group.id);
                         let _ = self.reload();
                         self.group_cursor = self
@@ -846,6 +921,9 @@ impl App {
                     "测速完成: {}/{} 可用",
                     self.test_ok, self.test_total
                 ));
+                if let Some(gid) = self.auto_connect_group.take() {
+                    self.connect_auto(gid);
+                }
             } else {
                 self.set_status(format!("测速中 {}/{}", self.test_done, self.test_total));
             }
