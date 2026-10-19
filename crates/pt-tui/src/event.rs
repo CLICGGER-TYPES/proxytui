@@ -73,6 +73,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Char('t') => app.toggle_tun(),
             KeyCode::Char('g') => app.toggle_cn_direct(),
             KeyCode::Char('s') => app.toggle_strategy(),
+            KeyCode::Char('a') => app.toggle_auto_connect(),
             KeyCode::Char('e') => app.request_edit(),
             _ => {}
         }
@@ -163,6 +164,8 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('s') => app.disconnect(),
         KeyCode::Char('C') => app.cycle_core(),
+        KeyCode::Char('R') => app.restart_core(),
+        KeyCode::Char('o') => app.toggle_sort(),
         KeyCode::Tab => {
             app.focus = match app.focus {
                 crate::app::Focus::Groups => crate::app::Focus::Nodes,

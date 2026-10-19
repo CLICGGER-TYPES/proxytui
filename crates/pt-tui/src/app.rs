@@ -4,6 +4,7 @@ use pt_core::config::singbox_config;
 use pt_core::link::parse_link;
 use pt_core::settings::{ConnectStrategy, CoreKind, Settings};
 use pt_core::{Group, GroupKind, Node, Subscription};
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
@@ -89,6 +90,7 @@ pub struct App {
     pub pick_cursor: usize,
     pub pending_move_node: Option<Uuid>,
     pending_fastest: bool,
+    pub sort_latency: bool,
 
     pub mode: Mode,
     pub input_kind: InputKind,
@@ -141,6 +143,21 @@ impl App {
                 ruleset_error = Some(e.to_string());
             }
         }
+        let run_dir = cache_dir.join("run");
+        let last_node = store
+            .meta_get("last_node")
+            .ok()
+            .flatten()
+            .and_then(|s| Uuid::parse_str(s.trim()).ok());
+        let last_group = store.meta_get("last_group").ok().flatten();
+        let adopted = if last_node.is_some() {
+            Supervisor::adopt_pid(&run_dir, settings.core.binary())
+        } else {
+            None
+        };
+        if adopted.is_none() {
+            Supervisor::cleanup_stale(&run_dir);
+        }
         let (auto_tx, auto_rx) = mpsc::channel();
         let manual_groups = store.groups()?;
         let mut app = Self {
@@ -160,6 +177,7 @@ impl App {
             pick_cursor: 0,
             pending_move_node: None,
             pending_fastest: false,
+            sort_latency: false,
             mode: Mode::Normal,
             input_kind: InputKind::Import,
             input: String::new(),
@@ -189,8 +207,31 @@ impl App {
             last_auto_tick: Instant::now(),
         };
         app.rebuild_groups();
+        app.restore_group(last_group.as_deref());
         app.rebuild_visible();
         app.init_supervisor();
+
+        if let Some(pid) = adopted {
+            if let Some(sup) = app.supervisor.as_mut() {
+                sup.adopt(pid);
+            }
+            app.running = true;
+            app.active_node = last_node;
+            app.select_node_by_id(last_node);
+            app.set_status(format!("已接管运行中的 core (pid {pid})"));
+        } else {
+            app.select_node_by_id(last_node);
+            if app.settings.auto_connect {
+                if let Some(node) = last_node
+                    .and_then(|id| app.nodes.iter().find(|n| n.id == id).cloned())
+                {
+                    if let Err(e) = app.connect(&node) {
+                        app.set_error(format!("恢复上次节点失败: {e}"));
+                    }
+                }
+            }
+        }
+
         if let Some(e) = ruleset_error {
             app.set_error(format!("CN 规则集下载失败，已跳过国内直连: {e}"));
         }
@@ -201,7 +242,6 @@ impl App {
         let run_dir = dirs::cache_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("proxytui/run");
-        Supervisor::cleanup_stale(&run_dir);
         match CoreSpec::detect(self.settings.core) {
             Ok(spec) => {
                 self.core_version = short_version(&spec.version().unwrap_or_default());
@@ -239,6 +279,49 @@ impl App {
             self.group_cursor = pos;
         } else if self.group_cursor >= self.groups.len() {
             self.group_cursor = 0;
+        }
+    }
+
+    fn restore_group(&mut self, raw: Option<&str>) {
+        let Some(raw) = raw else { return };
+        let filter = if raw == "all" {
+            Some(GroupFilter::All)
+        } else if let Some(id) = raw.strip_prefix("sub:") {
+            Uuid::parse_str(id).ok().map(GroupFilter::Sub)
+        } else if let Some(id) = raw.strip_prefix("manual:") {
+            Uuid::parse_str(id).ok().map(GroupFilter::Manual)
+        } else {
+            None
+        };
+        let valid = match filter {
+            Some(GroupFilter::All) => true,
+            Some(GroupFilter::Sub(id)) => self.subscriptions.iter().any(|s| s.id == id),
+            Some(GroupFilter::Manual(id)) => self.manual_groups.iter().any(|g| g.id == id),
+            None => false,
+        };
+        if valid {
+            self.group_filter = filter.unwrap();
+            self.sync_group_cursor();
+        }
+    }
+
+    fn save_group(&mut self) {
+        let value = match self.group_filter {
+            GroupFilter::All => "all".to_string(),
+            GroupFilter::Sub(id) => format!("sub:{id}"),
+            GroupFilter::Manual(id) => format!("manual:{id}"),
+        };
+        let _ = self.store.meta_set("last_group", &value);
+    }
+
+    pub fn select_node_by_id(&mut self, id: Option<Uuid>) {
+        let Some(id) = id else { return };
+        if let Some(pos) = self
+            .visible
+            .iter()
+            .position(|i| self.nodes.get(*i).map(|n| n.id) == Some(id))
+        {
+            self.selected = pos;
         }
     }
 
@@ -318,6 +401,20 @@ impl App {
             })
             .map(|(i, _)| i)
             .collect();
+        if self.sort_latency {
+            self.visible.sort_by(|a, b| {
+                let na = &self.nodes[*a];
+                let nb = &self.nodes[*b];
+                let la = self.latency.get(&na.id).and_then(|x| *x);
+                let lb = self.latency.get(&nb.id).and_then(|x| *x);
+                match (la, lb) {
+                    (Some(x), Some(y)) => x.cmp(&y),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => na.name.cmp(&nb.name),
+                }
+            });
+        }
         if self.selected >= self.visible.len() {
             self.selected = self.visible.len().saturating_sub(1);
         }
@@ -348,6 +445,7 @@ impl App {
             self.group_filter = g.filter;
             self.selected = 0;
             self.rebuild_visible();
+            self.save_group();
         }
     }
 
@@ -450,6 +548,7 @@ impl App {
         }
         self.running = true;
         self.active_node = Some(node.id);
+        let _ = self.store.meta_set("last_node", &node.id.to_string());
         if let Err(e) = self.proxy.enable("127.0.0.1", self.settings.mixed_port) {
             self.set_error(format!("已连接，但设置系统代理失败: {e}"));
         }
@@ -466,6 +565,7 @@ impl App {
         }
         self.proxy.disable().ok();
         self.traffic = None;
+        let _ = self.store.meta_set("last_node", "");
         self.running = false;
         self.active_node = None;
         self.set_status("已断开");
@@ -620,6 +720,7 @@ impl App {
                             .iter()
                             .position(|g| g.filter == self.group_filter)
                             .unwrap_or(self.group_cursor);
+                        self.save_group();
                         self.set_status(format!("已新建分组: {name}"));
                     }
                     Err(e) => self.set_error(format!("新建分组失败: {e}")),
@@ -793,6 +894,40 @@ impl App {
         self.init_supervisor();
     }
 
+    pub fn restart_core(&mut self) {
+        let id = self
+            .active_node
+            .or_else(|| self.selected_node().map(|n| n.id));
+        let Some(node) = id.and_then(|id| self.nodes.iter().find(|n| n.id == id).cloned()) else {
+            self.set_error("没有可重启的节点");
+            return;
+        };
+        match self.connect(&node) {
+            Ok(_) => self.set_status(format!("core 已重启: {}", node.name)),
+            Err(e) => self.set_error(format!("重启失败: {e}")),
+        }
+    }
+
+    pub fn toggle_auto_connect(&mut self) {
+        self.settings.auto_connect = !self.settings.auto_connect;
+        self.save_settings();
+        self.set_status(format!(
+            "启动自动连接已{}",
+            if self.settings.auto_connect { "开启" } else { "关闭" }
+        ));
+    }
+
+    pub fn toggle_sort(&mut self) {
+        self.sort_latency = !self.sort_latency;
+        let id = self.selected_node().map(|n| n.id);
+        self.rebuild_visible();
+        self.select_node_by_id(id);
+        self.set_status(format!(
+            "排序: {}",
+            if self.sort_latency { "延迟优先" } else { "名称" }
+        ));
+    }
+
     pub fn toggle_strategy(&mut self) {
         self.settings.connect_strategy = match self.settings.connect_strategy {
             ConnectStrategy::Manual => ConnectStrategy::Fastest,
@@ -925,6 +1060,11 @@ impl App {
                     "测速完成: {}/{} 可用",
                     self.test_ok, self.test_total
                 ));
+                if self.sort_latency {
+                    let id = self.selected_node().map(|n| n.id);
+                    self.rebuild_visible();
+                    self.select_node_by_id(id);
+                }
                 if self.pending_fastest {
                     self.pending_fastest = false;
                     self.activate_selected();

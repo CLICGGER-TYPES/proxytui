@@ -297,7 +297,14 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
                     format!("{} ", app.current_group_label()),
                     Style::default().fg(ACCENT),
                 ),
-                Span::styled(format!("({}) ", app.visible.len()), Style::default().fg(MUTED)),
+                Span::styled(
+                    format!(
+                        "({}){} ",
+                        app.visible.len(),
+                        if app.sort_latency { " 延迟↑" } else { "" }
+                    ),
+                    Style::default().fg(MUTED),
+                ),
             ]))
             .padding(Padding::horizontal(1)),
     )
@@ -483,6 +490,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("t", "测速"),
             ("i", "导入"),
             ("m", "分组"),
+            ("R", "重启"),
             ("C", "内核"),
             (",", "设置"),
             ("?", "全部按键"),
@@ -581,7 +589,7 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
-    let area = centered(64, 13, area);
+    let area = centered(64, 14, area);
     let text = vec![
         Line::from(""),
         Line::from(vec![
@@ -602,6 +610,14 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                 Style::default().fg(ACCENT),
             ),
             Span::styled("   s 切换", Style::default().fg(BORDER)),
+        ]),
+        Line::from(vec![
+            Span::styled("启动连接 ", Style::default().fg(MUTED)),
+            Span::styled(
+                if app.settings.auto_connect { "自动" } else { "手动" },
+                Style::default().fg(ACCENT),
+            ),
+            Span::styled("   a 切换", Style::default().fg(BORDER)),
         ]),
         Line::from(vec![
             Span::styled("TUN      ", Style::default().fg(MUTED)),
@@ -733,6 +749,8 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         key("Tab", "切换分组 / 节点"),
         key("Enter", "连接选中节点"),
         key("s", "断开"),
+        key("R", "重启 core"),
+        key("o", "按延迟排序 / 恢复"),
         key("C", "循环切换内核"),
         key("t / T", "测速选中 / 全部分组"),
         key("i", "导入链接或订阅"),

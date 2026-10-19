@@ -1,15 +1,19 @@
 use anyhow::{Context, Result, bail};
 use pt_core::settings::CoreKind;
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub const LOG_CAPACITY: usize = 2000;
+
+struct LogCache {
+    offset: u64,
+    lines: VecDeque<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct CoreSpec {
@@ -59,6 +63,24 @@ fn path_s(p: &Path) -> String {
     p.to_string_lossy().to_string()
 }
 
+/// 进程存在、不是僵尸、comm 与预期 core 名一致。
+fn process_alive(pid: i32, expected: &str) -> bool {
+    let comm = match std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    if comm.trim() != expected {
+        return false;
+    }
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat
+            .rsplit_once(')')
+            .map(|(_, rest)| rest.split_whitespace().next() != Some("Z"))
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
 fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
@@ -74,21 +96,40 @@ pub struct Supervisor {
     spec: CoreSpec,
     run_dir: PathBuf,
     child: Option<Child>,
-    logs: Arc<Mutex<VecDeque<String>>>,
-    readers: Vec<JoinHandle<()>>,
+    /// 接管的上一个 TUI 实例留下的 core 进程
+    adopted_pid: Option<i32>,
+    log_path: PathBuf,
+    log_cache: Mutex<LogCache>,
     pub started_at: Option<Instant>,
 }
 
 impl Supervisor {
     pub fn new(spec: CoreSpec, run_dir: impl Into<PathBuf>) -> Self {
+        let run_dir = run_dir.into();
         Self {
             spec,
-            run_dir: run_dir.into(),
+            log_path: run_dir.join("core.log"),
+            run_dir,
             child: None,
-            logs: Arc::new(Mutex::new(VecDeque::with_capacity(LOG_CAPACITY))),
-            readers: Vec::new(),
+            adopted_pid: None,
+            log_cache: Mutex::new(LogCache {
+                offset: 0,
+                lines: VecDeque::with_capacity(LOG_CAPACITY),
+            }),
             started_at: None,
         }
+    }
+
+    /// 检查 pidfile 指向的 core 是否还活着（排除僵尸），活着则返回 pid 供接管。
+    pub fn adopt_pid(run_dir: &Path, expected: &str) -> Option<i32> {
+        let text = std::fs::read_to_string(run_dir.join("core.pid")).ok()?;
+        let pid: i32 = text.trim().parse().ok()?;
+        process_alive(pid, expected).then_some(pid)
+    }
+
+    pub fn adopt(&mut self, pid: i32) {
+        self.adopted_pid = Some(pid);
+        self.push_log(format!("[core] 已接管运行中的进程 pid={pid}"));
     }
 
     /// 清理上次异常退出残留的 core 进程（TUI 被 SIGKILL 时 Drop 不会执行）。
@@ -109,13 +150,52 @@ impl Supervisor {
         &self.spec
     }
 
+    /// 从 core.log 增量读取，TUI 重启/接管后也能看到历史日志。
     pub fn logs(&self) -> Vec<String> {
-        self.logs.lock().map(|l| l.iter().cloned().collect()).unwrap_or_default()
+        let mut cache = match self.log_cache.lock() {
+            Ok(c) => c,
+            Err(_) => return Vec::new(),
+        };
+        let len = std::fs::metadata(&self.log_path).map(|m| m.len()).unwrap_or(0);
+        if len < cache.offset {
+            cache.offset = 0;
+            cache.lines.clear();
+        }
+        if len > cache.offset {
+            let mut start = cache.offset;
+            if len - start > 512 * 1024 {
+                start = len - 512 * 1024;
+                cache.lines.clear();
+            }
+            if let Ok(mut f) = std::fs::File::open(&self.log_path) {
+                if f.seek(SeekFrom::Start(start)).is_ok() {
+                    let mut buf = Vec::new();
+                    if f.read_to_end(&mut buf).is_ok() {
+                        let text = String::from_utf8_lossy(&buf);
+                        let mut consumed = 0usize;
+                        for part in text.split_inclusive('\n') {
+                            if part.ends_with('\n') {
+                                consumed += part.len();
+                                let line = strip_ansi(part.trim_end_matches(['\r', '\n']));
+                                if cache.lines.len() >= LOG_CAPACITY {
+                                    cache.lines.pop_front();
+                                }
+                                cache.lines.push_back(line);
+                            }
+                        }
+                        cache.offset = start + consumed as u64;
+                    }
+                }
+            }
+        }
+        cache.lines.iter().cloned().collect()
     }
 
     pub fn clear_logs(&self) {
-        if let Ok(mut l) = self.logs.lock() {
-            l.clear();
+        let _ = std::fs::write(&self.log_path, "");
+        if let Ok(mut c) = self.log_cache.lock() {
+            c.offset = 0;
+            c.lines.clear();
         }
     }
 
@@ -173,25 +253,30 @@ impl Supervisor {
             bail!("运行配置不存在: {}", config.display());
         }
 
+        std::fs::create_dir_all(&self.run_dir).ok();
+        let log_file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&self.log_path)
+            .with_context(|| format!("创建 core 日志失败: {}", self.log_path.display()))?;
+        if let Ok(mut c) = self.log_cache.lock() {
+            c.offset = 0;
+            c.lines.clear();
+        }
+
         let mut cmd = Command::new(&self.spec.binary);
         cmd.args(self.spec.run_args(&config))
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stdout(Stdio::from(log_file.try_clone()?))
+            .stderr(Stdio::from(log_file));
         // 独立进程组，便于整组终止
         cmd.process_group(0);
 
-        let mut child = cmd.spawn().with_context(|| {
+        let child = cmd.spawn().with_context(|| {
             format!("启动 core 失败: {}", self.spec.binary.display())
         })?;
         let pid = child.id();
-
-        if let Some(stdout) = child.stdout.take() {
-            self.readers.push(spawn_reader(stdout, self.logs.clone()));
-        }
-        if let Some(stderr) = child.stderr.take() {
-            self.readers.push(spawn_reader(stderr, self.logs.clone()));
-        }
 
         self.child = Some(child);
         let _ = std::fs::write(self.run_dir.join("core.pid"), pid.to_string());
@@ -220,6 +305,13 @@ impl Supervisor {
     }
 
     pub fn is_running(&mut self) -> bool {
+        if let Some(pid) = self.adopted_pid {
+            if process_alive(pid, self.spec.kind.binary()) {
+                return true;
+            }
+            self.adopted_pid = None;
+            self.push_log("[core] 接管的进程已退出".into());
+        }
         match self.child.as_mut() {
             Some(child) => match child.try_wait() {
                 Ok(None) => true,
@@ -236,10 +328,26 @@ impl Supervisor {
     }
 
     pub fn pid(&self) -> Option<u32> {
-        self.child.as_ref().map(|c| c.id())
+        self.child
+            .as_ref()
+            .map(|c| c.id())
+            .or_else(|| self.adopted_pid.map(|p| p as u32))
     }
 
     pub fn stop(&mut self) -> Result<()> {
+        if let Some(pid) = self.adopted_pid.take() {
+            let p = nix::unistd::Pid::from_raw(pid);
+            let _ = nix::sys::signal::killpg(p, nix::sys::signal::Signal::SIGTERM);
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < deadline && process_alive(pid, self.spec.kind.binary()) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if process_alive(pid, self.spec.kind.binary()) {
+                let _ = nix::sys::signal::killpg(p, nix::sys::signal::Signal::SIGKILL);
+            }
+            let _ = std::fs::remove_file(self.run_dir.join("core.pid"));
+            self.push_log("[core] 已停止接管的进程".into());
+        }
         if let Some(mut child) = self.child.take() {
             let pid = child.id() as i32;
             // 先杀进程组
@@ -273,11 +381,12 @@ impl Supervisor {
     }
 
     fn push_log(&self, line: String) {
-        if let Ok(mut l) = self.logs.lock() {
-            if l.len() >= LOG_CAPACITY {
-                l.pop_front();
-            }
-            l.push_back(line);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log_path)
+        {
+            let _ = writeln!(f, "{line}");
         }
     }
 }
@@ -286,25 +395,6 @@ impl Drop for Supervisor {
     fn drop(&mut self) {
         let _ = self.stop();
     }
-}
-
-fn spawn_reader<R: std::io::Read + Send + 'static>(
-    reader: R,
-    logs: Arc<Mutex<VecDeque<String>>>,
-) -> JoinHandle<()> {
-    std::thread::spawn(move || {
-        let buf = BufReader::new(reader);
-        for line in buf.lines() {
-            let Ok(line) = line else { break };
-            let line = strip_ansi(&line);
-            if let Ok(mut l) = logs.lock() {
-                if l.len() >= LOG_CAPACITY {
-                    l.pop_front();
-                }
-                l.push_back(line);
-            }
-        }
-    })
 }
 
 /// 去掉 core 输出里的 ANSI 转义序列，避免污染 TUI 文本。

@@ -175,6 +175,9 @@ pub struct Settings {
     pub routing: RoutingSettings,
     #[serde(default)]
     pub connect_strategy: ConnectStrategy,
+    /// TUI 启动时自动恢复上次节点
+    #[serde(default = "default_true")]
+    pub auto_connect: bool,
     /// sing-box 本地 rule-set 目录（运行时注入）
     #[serde(default)]
     pub ruleset_dir: String,
@@ -198,6 +201,7 @@ impl Default for Settings {
             dns: DnsSettings::default(),
             routing: RoutingSettings::default(),
             connect_strategy: ConnectStrategy::Manual,
+            auto_connect: true,
             ruleset_dir: String::new(),
             log_level: "info".into(),
             test_url: "http://cp.cloudflare.com/generate_204".into(),
