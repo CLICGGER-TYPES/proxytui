@@ -285,7 +285,7 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
             };
 
             let (marker, marker_style) = if n.info {
-                ("○", Style::default().fg(MUTED))
+                ("ℹ", Style::default().fg(MUTED))
             } else if app.active_node == Some(n.id) {
                 ("●", Style::default().fg(GREEN))
             } else {

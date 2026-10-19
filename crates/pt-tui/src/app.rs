@@ -232,6 +232,7 @@ impl App {
             }
         }
 
+        app.ensure_selectable();
         if let Some(e) = ruleset_error {
             app.set_error(format!("CN 规则集下载失败，已跳过国内直连: {e}"));
         }
@@ -320,6 +321,36 @@ impl App {
             .visible
             .iter()
             .position(|i| self.nodes.get(*i).map(|n| n.id) == Some(id))
+        {
+            self.selected = pos;
+        }
+    }
+
+    /// 当前选中项是订阅信息条目时，跳到最近的真实节点。
+    pub fn ensure_selectable(&mut self) {
+        let is_info = self.selected_node().map(|n| n.info).unwrap_or(false);
+        if !is_info {
+            return;
+        }
+        if let Some(pos) = self
+            .visible
+            .iter()
+            .enumerate()
+            .skip(self.selected)
+            .find(|(_, i)| self.nodes.get(**i).map(|n| !n.info).unwrap_or(false))
+            .map(|(p, _)| p)
+        {
+            self.selected = pos;
+            return;
+        }
+        if let Some(pos) = self
+            .visible
+            .iter()
+            .enumerate()
+            .take(self.selected)
+            .rev()
+            .find(|(_, i)| self.nodes.get(**i).map(|n| !n.info).unwrap_or(false))
+            .map(|(p, _)| p)
         {
             self.selected = pos;
         }
@@ -445,6 +476,7 @@ impl App {
             self.group_filter = g.filter;
             self.selected = 0;
             self.rebuild_visible();
+            self.ensure_selectable();
             self.save_group();
         }
     }
@@ -979,7 +1011,7 @@ impl App {
             return;
         };
         if node.info {
-            self.set_error("订阅信息条目不参与测速");
+            self.set_error("这是订阅信息条目，请用 j/k 选真实节点再测速");
             return;
         }
         self.start_tests(vec![node]);
