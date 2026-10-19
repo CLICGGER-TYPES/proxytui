@@ -1,0 +1,129 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CoreKind {
+    #[default]
+    SingBox,
+    Xray,
+    Mihomo,
+}
+
+impl CoreKind {
+    pub fn binary(self) -> &'static str {
+        match self {
+            Self::SingBox => "sing-box",
+            Self::Xray => "xray",
+            Self::Mihomo => "mihomo",
+        }
+    }
+
+    pub fn all() -> &'static [CoreKind] {
+        &[Self::SingBox, Self::Xray, Self::Mihomo]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RouteMode {
+    #[default]
+    Rule,
+    Global,
+    Direct,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TunStack {
+    #[default]
+    Mixed,
+    System,
+    Gvisor,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TunSettings {
+    pub enabled: bool,
+    pub stack: TunStack,
+    pub mtu: u16,
+    pub auto_route: bool,
+    pub strict_route: bool,
+    pub address_v4: String,
+    pub address_v6: String,
+}
+
+impl Default for TunSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            stack: TunStack::Mixed,
+            mtu: 9000,
+            auto_route: true,
+            strict_route: true,
+            address_v4: "172.19.0.1/30".into(),
+            address_v6: "fdfe:dcba:9876::1/126".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DnsSettings {
+    /// 远端 DoH，走代理
+    pub remote: String,
+    /// 直连 DNS
+    pub direct: String,
+    /// 是否启用 fake-ip
+    pub fake_ip: bool,
+    pub fake_ip_range: String,
+}
+
+impl Default for DnsSettings {
+    fn default() -> Self {
+        Self {
+            remote: "https://1.1.1.1/dns-query".into(),
+            direct: "223.5.5.5".into(),
+            fake_ip: false,
+            fake_ip_range: "198.18.0.0/15".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    pub core: CoreKind,
+    pub mode: RouteMode,
+    /// 混合入站端口（SOCKS + HTTP）
+    pub mixed_port: u16,
+    pub allow_lan: bool,
+    pub tun: TunSettings,
+    pub dns: DnsSettings,
+    pub log_level: String,
+    pub test_url: String,
+    /// 测速并发
+    pub test_concurrency: usize,
+    /// 订阅拉取超时（秒）
+    pub fetch_timeout_secs: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            core: CoreKind::SingBox,
+            mode: RouteMode::Rule,
+            mixed_port: 7890,
+            allow_lan: false,
+            tun: TunSettings::default(),
+            dns: DnsSettings::default(),
+            log_level: "info".into(),
+            test_url: "https://www.gstatic.com/generate_204".into(),
+            test_concurrency: 8,
+            fetch_timeout_secs: 20,
+        }
+    }
+}
+
+impl Settings {
+    pub fn listen_addr(&self) -> &'static str {
+        if self.allow_lan { "0.0.0.0" } else { "127.0.0.1" }
+    }
+}

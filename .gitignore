@@ -1,0 +1,6 @@
+/target
+target/
+tmp/
+*.zip
+*.tar.gz
+*.gz

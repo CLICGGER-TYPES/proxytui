@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["crates/pt-core", "crates/pt-app", "crates/pt-tui", "crates/pt-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
+
+[profile.release]
+lto = "thin"
+strip = true
+opt-level = 2

@@ -1,0 +1,237 @@
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use pt_app::{CoreSpec, Fetcher, Store};
+use pt_core::settings::CoreKind;
+use pt_core::Node;
+use pt_core::sub::parse_subscription;
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Parser)]
+#[command(name = "proxytui", version, about = "轻量 TUI 代理客户端")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// 启动 TUI（默认）
+    Run,
+    /// 导入订阅 URL、分享链接或本地文件
+    Import {
+        /// URL、单条链接或文件路径
+        source: String,
+        /// 订阅显示名称
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// 列出已保存的节点
+    List,
+    /// 输出当前选中节点的 core 配置（调试用）
+    Render {
+        /// sing-box | xray
+        #[arg(long, default_value = "sing-box")]
+        core: String,
+    },
+    /// 用 $EDITOR 编辑节点（JSON）
+    Edit {
+        /// 节点名称或 ID 前缀
+        node: String,
+    },
+    /// 环境自检
+    Doctor,
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.cmd.unwrap_or(Cmd::Run) {
+        Cmd::Run => pt_tui::run(),
+        Cmd::Import { source, name } => import(&source, name.as_deref()),
+        Cmd::List => list(),
+        Cmd::Render { core } => render(&core),
+        Cmd::Edit { node } => edit(&node),
+        Cmd::Doctor => doctor(),
+    }
+}
+
+fn data_dir() -> PathBuf {
+    std::env::var_os("PROXYTUI_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| dirs::data_dir().map(|d| d.join("proxytui")))
+        .unwrap_or_else(|| PathBuf::from("./proxytui-data"))
+}
+
+fn open_store() -> Result<Store> {
+    Store::open(data_dir().join("proxytui.db"))
+}
+
+fn import(source: &str, name: Option<&str>) -> Result<()> {
+    let mut store = open_store()?;
+
+    if source.starts_with("http://") || source.starts_with("https://") {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let fetcher = Fetcher::new(Duration::from_secs(20))?;
+        let parsed = rt.block_on(fetcher.fetch_and_parse(source, None))?;
+        let display = name
+            .map(str::to_string)
+            .unwrap_or_else(|| source.to_string());
+        let sub = pt_core::Subscription::new(display, source);
+        store.upsert_subscription(&sub)?;
+        let stats = store.apply_subscription(&sub, parsed.nodes)?;
+        println!(
+            "订阅导入完成: +{} ~{} 保留{} -{}",
+            stats.added, stats.updated, stats.preserved, stats.removed
+        );
+        return Ok(());
+    }
+
+    let text = if let Ok(content) = std::fs::read_to_string(source) {
+        content
+    } else {
+        source.to_string()
+    };
+
+    let parsed = parse_subscription(&text).or_else(|_| {
+        let report = pt_core::link::parse_links(&text);
+        if report.nodes.is_empty() {
+            bail!("无法解析输入内容");
+        }
+        Ok(pt_core::sub::ParsedSubscription {
+            nodes: report.nodes,
+            ..Default::default()
+        })
+    })?;
+
+    for node in &parsed.nodes {
+        store.upsert_node(node)?;
+    }
+    println!("已导入 {} 个节点", parsed.nodes.len());
+    for w in parsed.warnings.iter().take(5) {
+        eprintln!("警告: {w}");
+    }
+    Ok(())
+}
+
+fn list() -> Result<()> {
+    let store = open_store()?;
+    let nodes = store.nodes()?;
+    if nodes.is_empty() {
+        println!("没有节点");
+        return Ok(());
+    }
+    for n in nodes {
+        println!(
+            "{:<28} {:<10} {}:{}",
+            truncate(&n.name, 28),
+            n.protocol.scheme(),
+            n.server,
+            n.port
+        );
+    }
+    Ok(())
+}
+
+fn render(core: &str) -> Result<()> {
+    let store = open_store()?;
+    let mut settings = store.settings()?;
+    let nodes = store.nodes()?;
+    let node = nodes.first().context("没有节点，请先 import")?;
+    let config = match core {
+        "xray" => {
+            settings.core = pt_core::settings::CoreKind::Xray;
+            pt_core::config::xray_config(node, &settings)?
+        }
+        _ => pt_core::config::singbox_config(node, &settings)?,
+    };
+    println!("{config}");
+    Ok(())
+}
+
+fn edit(target: &str) -> Result<()> {
+    let store = open_store()?;
+    let nodes = store.nodes()?;
+    let node = nodes
+        .iter()
+        .find(|n| n.name == target || n.id.to_string().starts_with(target))
+        .with_context(|| format!("找不到节点: {target}"))?
+        .clone();
+
+    let dir = std::env::temp_dir().join("proxytui-edit");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.json", node.id));
+    std::fs::write(&path, serde_json::to_string_pretty(&node)?)?;
+
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| "vi".into());
+    let status = std::process::Command::new(&editor).arg(&path).status()?;
+    if !status.success() {
+        bail!("编辑器退出异常，未保存");
+    }
+
+    let text = std::fs::read_to_string(&path)?;
+    let mut updated: Node = serde_json::from_str(&text).context("编辑后的 JSON 无法解析")?;
+    updated.id = node.id;
+    updated.source = node.source.clone();
+    updated.raw_link = node.raw_link.clone();
+    // 保守策略：整节点视为用户已修改，订阅更新不再覆盖
+    for field in [
+        "name", "server", "port", "uuid", "password", "username", "cipher", "alter_id",
+        "flow", "transport", "tls", "extra",
+    ] {
+        updated.overrides.insert(field.to_string());
+    }
+    store.upsert_node(&updated)?;
+    std::fs::remove_file(&path).ok();
+    println!("已保存: {}", updated.name);
+    Ok(())
+}
+
+fn doctor() -> Result<()> {
+    println!("proxytui {}", env!("CARGO_PKG_VERSION"));
+    println!("数据目录: {}", data_dir().display());
+
+    let settings = open_store().and_then(|s| s.settings()).unwrap_or_default();
+    println!("默认 core: {}", settings.core.binary());
+
+    for kind in CoreKind::all() {
+        match CoreSpec::detect(*kind) {
+            Ok(spec) => println!(
+                "[ok]   {:<10} {}  ({})",
+                kind.binary(),
+                spec.version().unwrap_or_else(|| "unknown".into()),
+                spec.binary.display()
+            ),
+            Err(_) => println!("[miss] {:<10} 未找到", kind.binary()),
+        }
+    }
+
+    let port = settings.mixed_port;
+    let occupied = std::net::TcpListener::bind(("127.0.0.1", port)).is_err();
+    println!(
+        "{} 端口 {port} {}",
+        if occupied { "[warn]" } else { "[ok]  " },
+        if occupied { "已被占用" } else { "可用" }
+    );
+
+    let tun = PathBuf::from("/dev/net/tun");
+    println!(
+        "{} /dev/net/tun {}",
+        if tun.exists() { "[ok]  " } else { "[warn]" },
+        if tun.exists() { "存在" } else { "不存在，TUN 不可用" }
+    );
+    Ok(())
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}

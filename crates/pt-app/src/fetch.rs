@@ -1,0 +1,100 @@
+use anyhow::{Context, Result, bail};
+use pt_core::sub::{ParsedSubscription, parse_subscription};
+use pt_core::Subscription;
+use std::time::Duration;
+
+pub struct Fetcher {
+    client: reqwest::Client,
+}
+
+impl Fetcher {
+    pub fn new(timeout: Duration) -> Result<Self> {
+        let client = reqwest::Client::builder()
+            .timeout(timeout)
+            .user_agent("proxytui/0.1")
+            .build()
+            .context("创建 HTTP 客户端失败")?;
+        Ok(Self { client })
+    }
+
+    pub async fn fetch(&self, url: &str, ua: Option<&str>) -> Result<String> {
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            bail!("订阅地址必须是 http(s) URL");
+        }
+        let mut req = self.client.get(url);
+        if let Some(ua) = ua {
+            req = req.header(reqwest::header::USER_AGENT, ua);
+        }
+        let resp = req.send().await.with_context(|| format!("请求订阅失败: {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("订阅返回 HTTP {status}");
+        }
+        resp.text().await.context("读取订阅内容失败")
+    }
+
+    pub async fn fetch_and_parse(
+        &self,
+        url: &str,
+        ua: Option<&str>,
+    ) -> Result<ParsedSubscription> {
+        let text = self.fetch(url, ua).await?;
+        parse_subscription(&text).context("解析订阅内容失败")
+    }
+}
+
+/// 订阅流量信息（部分机场在 HTTP 头里返回）
+#[derive(Debug, Default, Clone)]
+pub struct TrafficInfo {
+    pub upload: Option<u64>,
+    pub download: Option<u64>,
+    pub total: Option<u64>,
+    pub expire: Option<i64>,
+}
+
+pub fn parse_traffic_headers(headers: &reqwest::header::HeaderMap) -> TrafficInfo {
+    headers
+        .get("subscription-userinfo")
+        .and_then(|v| v.to_str().ok())
+        .map(parse_userinfo)
+        .unwrap_or_default()
+}
+
+/// 从 `subscription-userinfo: upload=1; download=2; total=3; expire=4` 解析
+pub fn parse_userinfo(value: &str) -> TrafficInfo {
+    let mut info = TrafficInfo::default();
+    for part in value.split(';') {
+        let Some((k, v)) = part.split_once('=') else {
+            continue;
+        };
+        let v = v.trim();
+        match k.trim() {
+            "upload" => info.upload = v.parse().ok(),
+            "download" => info.download = v.parse().ok(),
+            "total" => info.total = v.parse().ok(),
+            "expire" => info.expire = v.parse().ok(),
+            _ => {}
+        }
+    }
+    info
+}
+
+pub fn merge_subscription(sub: &mut Subscription, parsed: &ParsedSubscription) {
+    sub.node_count = parsed.nodes.len();
+    sub.last_updated = Some(chrono::Utc::now());
+    sub.last_error = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_userinfo() {
+        let info = parse_userinfo("upload=1024; download=2048; total=10240; expire=1735689600");
+        assert_eq!(info.upload, Some(1024));
+        assert_eq!(info.download, Some(2048));
+        assert_eq!(info.total, Some(10240));
+        assert_eq!(info.expire, Some(1735689600));
+    }
+}
