@@ -1048,6 +1048,42 @@ fn split_suffix(d: &str) -> String {
     d.trim_start_matches("*.").trim_start_matches('.').to_string()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DomainEntry {
+    Geosite(String),
+    Keyword(String),
+    Regex(String),
+    Full(String),
+    Suffix(String),
+}
+
+/// 统一解析域名规则：geosite:/keyword:/regexp:/full:/domain:/通配/普通域名。
+fn parse_domain_entry(raw: &str) -> Option<DomainEntry> {
+    let d = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if d.is_empty() {
+        return None;
+    }
+    if let Some(v) = d.strip_prefix("geosite:") {
+        return Some(DomainEntry::Geosite(v.to_string()));
+    }
+    if let Some(v) = d.strip_prefix("keyword:") {
+        return Some(DomainEntry::Keyword(v.to_string()));
+    }
+    if let Some(v) = d
+        .strip_prefix("regexp:")
+        .or_else(|| d.strip_prefix("regex:"))
+    {
+        return Some(DomainEntry::Regex(v.to_string()));
+    }
+    if let Some(v) = d.strip_prefix("full:") {
+        return Some(DomainEntry::Full(v.to_string()));
+    }
+    if let Some(v) = d.strip_prefix("domain:") {
+        return Some(DomainEntry::Suffix(split_suffix(v)));
+    }
+    Some(DomainEntry::Suffix(split_suffix(&d)))
+}
+
 fn singbox_route(s: &Settings) -> (Vec<Value>, Vec<Value>) {
     let mut rules = Vec::new();
     if s.sniff {
@@ -1071,33 +1107,31 @@ fn singbox_route(s: &Settings) -> (Vec<Value>, Vec<Value>) {
         let mut m = Map::new();
         let mut suffixes = Vec::new();
         let mut keywords = Vec::new();
+        let mut regexes = Vec::new();
         let mut exact = Vec::new();
         let mut cidrs = Vec::new();
         let mut set_tags: Vec<String> = Vec::new();
 
         for d in &r.domains {
-            let d = d.trim();
-            if d.is_empty() {
-                continue;
-            }
-            if let Some(name) = d.strip_prefix("geosite:") {
-                let tag = format!("geosite-{name}");
-                let path = dir.join(format!("{tag}.srs"));
-                if path.exists() {
-                    if !sets.iter().any(|x| x.get("tag").and_then(|t| t.as_str()) == Some(&tag)) {
-                        sets.push(json!({
-                            "type": "local", "tag": tag, "format": "binary",
-                            "path": path.to_string_lossy()
-                        }));
+            match parse_domain_entry(d) {
+                Some(DomainEntry::Geosite(name)) => {
+                    let tag = format!("geosite-{name}");
+                    let path = dir.join(format!("{tag}.srs"));
+                    if path.exists() {
+                        if !sets.iter().any(|x| x.get("tag").and_then(|t| t.as_str()) == Some(&tag)) {
+                            sets.push(json!({
+                                "type": "local", "tag": tag, "format": "binary",
+                                "path": path.to_string_lossy()
+                            }));
+                        }
+                        set_tags.push(tag);
                     }
-                    set_tags.push(tag);
                 }
-            } else if let Some(k) = d.strip_prefix("keyword:") {
-                keywords.push(k.to_string());
-            } else if let Some(f) = d.strip_prefix("full:") {
-                exact.push(f.to_string());
-            } else {
-                suffixes.push(split_suffix(d));
+                Some(DomainEntry::Keyword(k)) => keywords.push(k),
+                Some(DomainEntry::Regex(re)) => regexes.push(re),
+                Some(DomainEntry::Full(f)) => exact.push(f),
+                Some(DomainEntry::Suffix(suffix)) => suffixes.push(suffix),
+                None => {}
             }
         }
 
@@ -1120,11 +1154,22 @@ fn singbox_route(s: &Settings) -> (Vec<Value>, Vec<Value>) {
             }
         }
 
+        suffixes.sort();
+        suffixes.dedup();
+        keywords.sort();
+        keywords.dedup();
+        regexes.sort();
+        regexes.dedup();
+        exact.sort();
+        exact.dedup();
         if !suffixes.is_empty() {
             m.insert("domain_suffix".into(), json!(suffixes));
         }
         if !keywords.is_empty() {
             m.insert("domain_keyword".into(), json!(keywords));
+        }
+        if !regexes.is_empty() {
+            m.insert("domain_regex".into(), json!(regexes));
         }
         if !exact.is_empty() {
             m.insert("domain".into(), json!(exact));
@@ -1282,27 +1327,19 @@ fn xray_rules(s: &Settings) -> Vec<Value> {
         let mut m = Map::new();
         m.insert("type".into(), json!("field"));
 
-        let domains: Vec<String> = r
+        let mut domains: Vec<String> = r
             .domains
             .iter()
-            .filter_map(|d| {
-                let d = d.trim();
-                if d.is_empty() {
-                    return None;
-                }
-                if d.starts_with("geosite:")
-                    || d.starts_with("keyword:")
-                    || d.starts_with("full:")
-                    || d.starts_with("domain:")
-                {
-                    Some(d.to_string())
-                } else if d.starts_with("*.") || d.starts_with('.') {
-                    Some(format!("domain:{}", split_suffix(d)))
-                } else {
-                    Some(format!("domain:{d}"))
-                }
+            .filter_map(|d| match parse_domain_entry(d)? {
+                DomainEntry::Geosite(name) => Some(format!("geosite:{name}")),
+                DomainEntry::Keyword(k) => Some(format!("keyword:{k}")),
+                DomainEntry::Regex(re) => Some(format!("regexp:{re}")),
+                DomainEntry::Full(f) => Some(format!("full:{f}")),
+                DomainEntry::Suffix(suffix) => Some(format!("domain:{suffix}")),
             })
             .collect();
+        domains.sort();
+        domains.dedup();
         if !domains.is_empty() {
             m.insert("domain".into(), json!(domains));
         }
@@ -1395,18 +1432,23 @@ fn mihomo_rules(s: &Settings) -> Vec<Value> {
         }
         let action = mihomo_action(r.action);
         for d in &r.domains {
-            let d = d.trim();
-            if d.is_empty() {
-                continue;
-            }
-            if let Some(name) = d.strip_prefix("geosite:") {
-                rules.push(json!(format!("GEOSITE,{name},{action}")));
-            } else if let Some(k) = d.strip_prefix("keyword:") {
-                rules.push(json!(format!("DOMAIN-KEYWORD,{k},{action}")));
-            } else if let Some(f) = d.strip_prefix("full:") {
-                rules.push(json!(format!("DOMAIN,{f},{action}")));
-            } else {
-                rules.push(json!(format!("DOMAIN-SUFFIX,{},{action}", split_suffix(d))));
+            match parse_domain_entry(d) {
+                Some(DomainEntry::Geosite(name)) => {
+                    rules.push(json!(format!("GEOSITE,{name},{action}")))
+                }
+                Some(DomainEntry::Keyword(k)) => {
+                    rules.push(json!(format!("DOMAIN-KEYWORD,{k},{action}")))
+                }
+                Some(DomainEntry::Regex(re)) => {
+                    rules.push(json!(format!("DOMAIN-REGEX,{re},{action}")))
+                }
+                Some(DomainEntry::Full(f)) => {
+                    rules.push(json!(format!("DOMAIN,{f},{action}")))
+                }
+                Some(DomainEntry::Suffix(suffix)) => {
+                    rules.push(json!(format!("DOMAIN-SUFFIX,{suffix},{action}")))
+                }
+                None => {}
             }
         }
         for ip in &r.ip_cidrs {
@@ -1478,5 +1520,59 @@ mod routing_tests {
 
         let mh = mihomo_config(&node, &s).unwrap();
         assert!(mh.contains("DOMAIN-KEYWORD,ads,REJECT"));
+    }
+}
+
+#[cfg(test)]
+mod domain_rule_tests {
+    use super::*;
+
+    #[test]
+    fn domain_formats_map_to_all_cores() {
+        let mut s = Settings::default();
+        s.routing.cn_direct = false;
+        s.routing.rules.push(crate::settings::RouteRule {
+            name: "formats".into(),
+            enabled: true,
+            action: RouteAction::Block,
+            domains: vec![
+                "domain:A.com".into(),
+                "*.B.com".into(),
+                "full:c.com".into(),
+                "keyword:ads".into(),
+                "regexp:^x.*".into(),
+            ],
+            ip_cidrs: vec![],
+            ports: vec![],
+            process: None,
+        });
+        let node = crate::link::parse_link(
+            "trojan://pw@example.com:443?sni=example.com#n",
+        )
+        .unwrap()
+        .remove(0);
+
+        let sb: Value = serde_json::from_str(&singbox_config(&node, &s).unwrap()).unwrap();
+        let rule = &sb["route"]["rules"][1];
+        assert_eq!(rule["domain_suffix"], json!(["a.com", "b.com"]));
+        assert_eq!(rule["domain"], json!(["c.com"]));
+        assert_eq!(rule["domain_keyword"], json!(["ads"]));
+        assert_eq!(rule["domain_regex"], json!(["^x.*"]));
+
+        let xr: Value = serde_json::from_str(&xray_config(&node, &s).unwrap()).unwrap();
+        let domains = xr["routing"]["rules"][1]["domain"].as_array().unwrap();
+        let names: Vec<&str> = domains.iter().filter_map(|v| v.as_str()).collect();
+        assert!(names.contains(&"domain:a.com"));
+        assert!(names.contains(&"domain:b.com"));
+        assert!(names.contains(&"full:c.com"));
+        assert!(names.contains(&"keyword:ads"));
+        assert!(names.contains(&"regexp:^x.*"));
+
+        let mh = mihomo_config(&node, &s).unwrap();
+        assert!(mh.contains("DOMAIN-SUFFIX,a.com,REJECT"));
+        assert!(mh.contains("DOMAIN-SUFFIX,b.com,REJECT"));
+        assert!(mh.contains("DOMAIN,c.com,REJECT"));
+        assert!(mh.contains("DOMAIN-KEYWORD,ads,REJECT"));
+        assert!(mh.contains("DOMAIN-REGEX,^x.*,REJECT"));
     }
 }

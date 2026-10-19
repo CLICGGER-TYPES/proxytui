@@ -41,6 +41,25 @@ pub fn ensure_cn(dir: &Path) -> Result<bool> {
     ensure_files(dir, FILES)
 }
 
+/// 按需下载任意 geosite 规则集（geosite-<name>.srs）。
+pub fn ensure_geosite(dir: &Path, name: &str) -> Result<bool> {
+    let name = name.trim().to_ascii_lowercase();
+    if name.is_empty() || name == "cn" {
+        return Ok(false);
+    }
+    let file = format!("geosite-{name}.srs");
+    if dir.join(&file).metadata().map(|m| m.len() > 0).unwrap_or(false) {
+        return Ok(true);
+    }
+    let urls = vec![
+        format!("https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/{file}"),
+        format!("https://gh-proxy.com/https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{file}"),
+        format!("https://ghproxy.net/https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{file}"),
+        format!("https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{file}"),
+    ];
+    ensure_one(dir, &file, &urls)
+}
+
 fn ensure_files(dir: &Path, files: &[(&str, &[&str])]) -> Result<bool> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("创建 ruleset 目录失败: {}", dir.display()))?;
@@ -49,34 +68,39 @@ fn ensure_files(dir: &Path, files: &[(&str, &[&str])]) -> Result<bool> {
         .enable_all()
         .build()?;
 
+    let _ = rt;
     for (name, urls) in files {
-        let dest = dir.join(name);
-        if dest.metadata().map(|m| m.len() > 0).unwrap_or(false) {
-            continue;
-        }
-        let mut last_err = None;
-        let mut saved = false;
-        for url in *urls {
-            match rt.block_on(download(url)) {
-                Ok(bytes) if !bytes.is_empty() => {
-                    let tmp = dir.join(format!("{name}.tmp"));
-                    std::fs::write(&tmp, &bytes)?;
-                    std::fs::rename(&tmp, &dest)?;
-                    saved = true;
-                    break;
-                }
-                Ok(_) => last_err = Some(format!("{url}: 空响应")),
-                Err(e) => last_err = Some(format!("{url}: {e}")),
-            }
-        }
-        if !saved {
-            bail!(
-                "下载 {name} 失败: {}",
-                last_err.unwrap_or_else(|| "未知错误".into())
-            );
-        }
+        let owned: Vec<String> = urls.iter().map(|u| u.to_string()).collect();
+        ensure_one(dir, name, &owned)?;
     }
     Ok(true)
+}
+
+fn ensure_one(dir: &Path, name: &str, urls: &[String]) -> Result<bool> {
+    let dest = dir.join(name);
+    if dest.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+        return Ok(true);
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let mut last_err = None;
+    for url in urls {
+        match rt.block_on(download(url)) {
+            Ok(bytes) if bytes.len() > 32 => {
+                let tmp = dir.join(format!("{name}.tmp"));
+                std::fs::write(&tmp, &bytes)?;
+                std::fs::rename(&tmp, &dest)?;
+                return Ok(true);
+            }
+            Ok(b) => last_err = Some(format!("{url}: 响应过小 ({}B)", b.len())),
+            Err(e) => last_err = Some(format!("{url}: {e}")),
+        }
+    }
+    bail!(
+        "下载 {name} 失败: {}",
+        last_err.unwrap_or_else(|| "未知错误".into())
+    )
 }
 
 async fn download(url: &str) -> Result<Vec<u8>> {

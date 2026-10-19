@@ -762,6 +762,34 @@ impl App {
         self.connect_selected();
     }
 
+    fn ensure_rule_sets(&self) -> Result<()> {
+        let dir = PathBuf::from(&self.settings.ruleset_dir);
+        if self.settings.routing.cn_direct {
+            pt_app::ruleset::ensure_cn(&dir)?;
+        }
+        if self.settings.routing.block_ads {
+            pt_app::ruleset::ensure_ads(&dir)?;
+        }
+        let mut names: HashSet<String> = HashSet::new();
+        for rule in &self.settings.routing.rules {
+            if !rule.enabled {
+                continue;
+            }
+            for d in &rule.domains {
+                let d = d.trim().to_ascii_lowercase();
+                if let Some(name) = d.strip_prefix("geosite:") {
+                    if name != "cn" {
+                        names.insert(name.to_string());
+                    }
+                }
+            }
+        }
+        for name in names {
+            pt_app::ruleset::ensure_geosite(&dir, &name)?;
+        }
+        Ok(())
+    }
+
     pub fn connect_selected(&mut self) {
         let Some(node) = self.selected_node().cloned() else {
             self.set_error("没有选中节点");
@@ -808,6 +836,7 @@ impl App {
             self.init_supervisor();
         }
 
+        self.ensure_rule_sets()?;
         let prev = self.chain_prev();
         let next = self.chain_next();
         let Some(sup) = self.supervisor.as_mut() else {
@@ -2545,6 +2574,10 @@ impl App {
     }
 
     fn start_tests(&mut self, nodes: Vec<Node>) {
+        if let Err(e) = self.ensure_rule_sets() {
+            self.set_error(format!("规则集下载失败: {e}"));
+            return;
+        }
         let nodes: Vec<Node> = nodes.into_iter().filter(|n| !n.info).collect();
         if nodes.is_empty() {
             self.set_error("没有可测速的节点");

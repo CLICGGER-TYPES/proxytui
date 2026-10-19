@@ -245,9 +245,28 @@ fn update(url: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+fn ensure_custom_geosites(settings: &pt_core::settings::Settings) -> Result<()> {
+    let dir = std::path::PathBuf::from(&settings.ruleset_dir);
+    for rule in &settings.routing.rules {
+        if !rule.enabled {
+            continue;
+        }
+        for d in &rule.domains {
+            let d = d.trim().to_ascii_lowercase();
+            if let Some(name) = d.strip_prefix("geosite:") {
+                if name != "cn" {
+                    pt_app::ruleset::ensure_geosite(&dir, name)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn test(target: &str, core: Option<&str>) -> Result<()> {
     let store = open_store()?;
     let mut settings = settings_with_rulesets(&store)?;
+    ensure_custom_geosites(&settings)?;
     if let Some(c) = core {
         settings.core = match c {
             "xray" => pt_core::settings::CoreKind::Xray,
@@ -277,6 +296,7 @@ fn test(target: &str, core: Option<&str>) -> Result<()> {
 fn speed(target: &str, core: Option<&str>) -> Result<()> {
     let store = open_store()?;
     let mut settings = settings_with_rulesets(&store)?;
+    ensure_custom_geosites(&settings)?;
     if let Some(c) = core {
         settings.core = match c {
             "xray" => pt_core::settings::CoreKind::Xray,
@@ -657,6 +677,7 @@ fn render(
 ) -> Result<()> {
     let store = open_store()?;
     let mut settings = settings_with_rulesets(&store)?;
+    ensure_custom_geosites(&settings)?;
     let nodes = store.nodes()?;
     let node = match target {
         Some(t) => nodes
