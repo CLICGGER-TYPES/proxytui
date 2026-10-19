@@ -1,4 +1,6 @@
 use crate::app::{App, Focus, GroupOp, InputKind, Mode};
+use qrcode::Color as QrColor;
+use qrcode::QrCode;
 use ratatui::prelude::*;
 use ratatui::widgets::*;
 
@@ -48,6 +50,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::RuleEdit => draw_rule_edit(frame, app, area),
         Mode::DnsEdit => draw_dns_edit(frame, app, area),
         Mode::Connections => draw_connections(frame, app, area),
+        Mode::Share => draw_share(frame, app, area),
         Mode::PickGroup => draw_pick_group(frame, app, area),
         Mode::Normal => {}
     }
@@ -463,11 +466,18 @@ fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
     if let Some(ms) = app.latency.get(&n.id).and_then(|x| *x) {
         kv("延迟", format!("{ms} ms"));
     }
-    if let Some(t) = app.traffic {
+    if let Some((up, down)) = app.node_traffic.get(&n.id) {
         kv(
             "本次流量",
-            format!("↑{}  ↓{}", fmt_bytes(t.upload), fmt_bytes(t.download)),
+            format!("↑{}  ↓{}", fmt_bytes(*up), fmt_bytes(*down)),
         );
+    } else if app.active_node == Some(n.id) {
+        if let Some(t) = app.traffic {
+            kv(
+                "本次流量",
+                format!("↑{}  ↓{}", fmt_bytes(t.upload), fmt_bytes(t.download)),
+            );
+        }
     }
     if let Some(sub) = subscription_of(app, n) {
         kv("来源", sub);
@@ -559,6 +569,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             "",
         ),
         Mode::PickGroup => (&[("j/k", "选择"), ("Enter", "确认"), ("Esc", "取消")], ""),
+        Mode::Share => (&[("Esc", "关闭")], ""),
         Mode::Connections => (
             &[("j/k", "选择"), ("d", "关闭连接"), ("Esc", "返回")],
             "",
@@ -618,6 +629,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                 ("t/T", "测速"),
                 ("S", "速度"),
                 ("c", "连接"),
+                ("Q", "二维码"),
                 ("e", "编辑"),
                 ("m", "分组"),
                 ("d", "删除"),
@@ -906,6 +918,68 @@ fn draw_routing(frame: &mut Frame, app: &App, area: Rect) {
         .highlight_symbol("▸ ");
     let mut state = ListState::default().with_selected(Some(app.routing_cursor));
     frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_share(frame: &mut Frame, app: &App, area: Rect) {
+    let code = match QrCode::new(app.share_link.as_bytes()) {
+        Ok(c) => c,
+        Err(e) => {
+            frame.render_widget(
+                Paragraph::new(format!("无法生成二维码: {e}"))
+                    .style(Style::default().fg(RED)),
+                area,
+            );
+            return;
+        }
+    };
+    let colors = code.to_colors();
+    let width = code.width();
+    let mut lines: Vec<Line> = Vec::new();
+    for y in (0..width).step_by(2) {
+        let mut spans = Vec::new();
+        for x in 0..width {
+            let top = colors[y * width + x] == QrColor::Dark;
+            let bottom = y + 1 < width && colors[(y + 1) * width + x] == QrColor::Dark;
+            let ch = match (top, bottom) {
+                (true, true) => "█",
+                (true, false) => "▀",
+                (false, true) => "▄",
+                (false, false) => " ",
+            };
+            spans.push(Span::styled(
+                ch,
+                Style::default().fg(Color::Black).bg(Color::White),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    let qr_h = lines.len() as u16;
+    let height = qr_h + 6;
+    let popup = centered(((width + 6).min(area.width as usize)) as u16, height, area);
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "手机扫码导入",
+        Style::default().fg(MUTED),
+    )));
+    lines.push(Line::from(Span::styled(
+        "Esc 关闭",
+        Style::default().fg(BORDER),
+    )));
+
+    frame.render_widget(Clear, popup);
+    fill(popup, frame);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .block(
+                Block::bordered()
+                    .border_type(BorderType::Rounded)
+                    .title(Span::styled(" 分享链接 ", Style::default().fg(ACCENT)))
+                    .border_style(Style::default().fg(ACCENT))
+                    .padding(Padding::horizontal(1)),
+            ),
+        popup,
+    );
 }
 
 fn draw_connections(frame: &mut Frame, app: &App, area: Rect) {
@@ -1562,6 +1636,7 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         key("t / T", "测速选中 / 当前分组全部"),
         key("S", "下载测速（MB/s）"),
         key("c", "连接列表（d 关闭选中连接）"),
+        key("Q", "显示节点分享二维码"),
         key("Esc", "测速中按 Esc 取消"),
         key("e", "编辑节点配置"),
         key("m / x", "移动分组 / 移出手动分组"),

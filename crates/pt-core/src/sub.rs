@@ -12,6 +12,7 @@ pub enum SubFormat {
     Base64Links,
     ClashYaml,
     SingBoxJson,
+    Sip008,
 }
 
 #[derive(Debug, Default)]
@@ -29,6 +30,15 @@ pub fn parse_subscription(content: &str) -> Result<ParsedSubscription> {
     }
 
     if text.starts_with('{') {
+        if text.contains("\"servers\"") && text.contains("\"server_port\"") {
+            if let Ok(mut sub) = parse_sip008(text) {
+                sub.format = Some(SubFormat::Sip008);
+                mark_info_nodes(&mut sub);
+                if !sub.nodes.is_empty() {
+                    return Ok(sub);
+                }
+            }
+        }
         if let Ok(mut sub) = parse_singbox_json(text) {
             sub.format = Some(SubFormat::SingBoxJson);
             mark_info_nodes(&mut sub);
@@ -245,6 +255,39 @@ fn node_from_clash(v: &Yaml) -> Result<Node> {
     Ok(node)
 }
 
+// ---------------------------------------------------------------- SIP008
+
+fn parse_sip008(text: &str) -> Result<ParsedSubscription> {
+    let doc: Json = serde_json::from_str(text)?;
+    let servers = doc
+        .get("servers")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| Error::InvalidLink("SIP008 缺少 servers".into()))?;
+    let mut sub = ParsedSubscription::default();
+    for (idx, item) in servers.iter().enumerate() {
+        let server = item.get("server").and_then(|v| v.as_str());
+        let port = item.get("server_port").and_then(|v| v.as_u64());
+        let method = item.get("method").and_then(|v| v.as_str());
+        let password = item.get("password").and_then(|v| v.as_str());
+        let (Some(server), Some(port), Some(method), Some(password)) =
+            (server, port, method, password)
+        else {
+            sub.warnings.push(format!("servers[{idx}] 字段不完整"));
+            continue;
+        };
+        let name = item
+            .get("remarks")
+            .and_then(|v| v.as_str())
+            .unwrap_or(server)
+            .to_string();
+        let mut node = Node::new(name, Protocol::Shadowsocks, server, port as u16);
+        node.cipher = Some(method.to_string());
+        node.password = Some(password.to_string());
+        sub.nodes.push(node);
+    }
+    Ok(sub)
+}
+
 // ---------------------------------------------------------------- sing-box
 
 fn parse_singbox_json(text: &str) -> Result<ParsedSubscription> {
@@ -424,6 +467,16 @@ proxies:
         assert!(sub.nodes[0].info);
         assert!(!sub.nodes[1].info);
         assert!(sub.warnings.iter().any(|w| w.contains("信息条目")));
+    }
+
+    #[test]
+    fn sip008_json() {
+        let json = r#"{"version":1,"servers":[{"server":"1.2.3.4","server_port":8388,"password":"pw","method":"aes-256-gcm","remarks":"SS-A"}]}"#;
+        let sub = parse_subscription(json).unwrap();
+        assert_eq!(sub.format, Some(SubFormat::Sip008));
+        assert_eq!(sub.nodes.len(), 1);
+        assert_eq!(sub.nodes[0].name, "SS-A");
+        assert_eq!(sub.nodes[0].cipher.as_deref(), Some("aes-256-gcm"));
     }
 
     #[test]

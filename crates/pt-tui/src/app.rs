@@ -25,6 +25,7 @@ pub enum Mode {
     RuleEdit,
     DnsEdit,
     Connections,
+    Share,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +171,8 @@ pub struct App {
     pub pending_group_delete: Option<GroupFilter>,
     pub traffic: Option<pt_app::traffic::Traffic>,
     pub traffic_rate: (f64, f64),
+    pub node_traffic: HashMap<Uuid, (u64, u64)>,
+    pub share_link: String,
     last_traffic_sample: Option<(Instant, u64, u64)>,
     pub testing: bool,
     pub test_done: usize,
@@ -281,6 +284,8 @@ impl App {
             pending_group_delete: None,
             traffic: None,
             traffic_rate: (0.0, 0.0),
+            node_traffic: HashMap::new(),
+            share_link: String::new(),
             last_traffic_sample: None,
             testing: false,
             test_done: 0,
@@ -1160,6 +1165,18 @@ impl App {
             22 => SettingsField::SystemProxy,
             _ => SettingsField::EditConfig,
         }
+    }
+
+    pub fn open_share(&mut self) {
+        let Some(node) = self.selected_node() else {
+            return;
+        };
+        let Some(link) = node.raw_link.clone().filter(|s| !s.is_empty()) else {
+            self.set_error("这个节点没有原始分享链接");
+            return;
+        };
+        self.share_link = link;
+        self.mode = Mode::Share;
     }
 
     pub fn open_connections(&mut self) {
@@ -2232,6 +2249,13 @@ impl App {
                 None
             };
             if let Some(t) = self.traffic {
+                if let (Some(node), Some((_, up, down))) =
+                    (self.active_node, self.last_traffic_sample)
+                {
+                    let gained = self.node_traffic.entry(node).or_insert((0, 0));
+                    gained.0 += t.upload.saturating_sub(up);
+                    gained.1 += t.download.saturating_sub(down);
+                }
                 if let Some((at, up, down)) = self.last_traffic_sample {
                     let dt = at.elapsed().as_secs_f64().max(0.1);
                     self.traffic_rate = (

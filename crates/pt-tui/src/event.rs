@@ -122,6 +122,14 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.mode == Mode::Share {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => app.mode = Mode::Normal,
+            _ => {}
+        }
+        return;
+    }
+
     if app.mode == Mode::Connections {
         match key.code {
             KeyCode::Esc => app.mode = Mode::Normal,
@@ -302,6 +310,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('T') if !groups_focus => app.test_all(),
         KeyCode::Char('S') if !groups_focus => app.speed_test_selected(),
         KeyCode::Char('c') if !groups_focus => app.open_connections(),
+        KeyCode::Char('Q') if !groups_focus => app.open_share(),
         KeyCode::Esc => {
             if app.testing {
                 app.cancel_tests();
