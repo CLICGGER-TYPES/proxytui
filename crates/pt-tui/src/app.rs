@@ -3,7 +3,7 @@ use pt_app::{CoreSpec, Fetcher, Store, Supervisor, SystemProxy};
 use pt_core::config::singbox_config;
 use pt_core::link::parse_link;
 use pt_core::settings::{CoreKind, Settings};
-use pt_core::{Group, GroupKind, Node, Protocol, Subscription};
+use pt_core::{Group, GroupKind, Node, Subscription};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
@@ -293,11 +293,13 @@ impl App {
             .iter()
             .filter(|n| matches!(n.source, pt_core::NodeSource::Local))
             .count();
-        groups.push(GroupEntry {
-            label: "本地节点".into(),
-            filter: GroupFilter::Local,
-            count: local,
-        });
+        if local > 0 {
+            groups.push(GroupEntry {
+                label: "本地节点".into(),
+                filter: GroupFilter::Local,
+                count: local,
+            });
+        }
         self.groups = groups;
         if self.group_cursor >= self.groups.len() {
             self.group_cursor = 0;
@@ -450,8 +452,12 @@ impl App {
             self.set_error("这是订阅信息条目，不能连接");
             return;
         }
-        if node.protocol == Protocol::ShadowsocksR && self.settings.core == CoreKind::SingBox {
-            self.set_error("sing-box 不支持 SSR，请切换到 mihomo core");
+        if !pt_core::config::core_supports(self.settings.core, node.protocol) {
+            self.set_error(format!(
+                "{} 不支持 {}，请按 C 切换内核",
+                self.settings.core.binary(),
+                node.protocol.scheme()
+            ));
             return;
         }
 

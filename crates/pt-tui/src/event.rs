@@ -156,6 +156,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             }
         }
         KeyCode::Char('s') => app.disconnect(),
+        KeyCode::Char('C') => app.cycle_core(),
         KeyCode::Tab => {
             app.focus = match app.focus {
                 crate::app::Focus::Groups => crate::app::Focus::Nodes,

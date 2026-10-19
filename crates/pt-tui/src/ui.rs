@@ -154,7 +154,13 @@ fn draw_groups(frame: &mut Frame, app: &App, area: Rect) {
         .iter()
         .map(|g| {
             let active = g.filter == app.group_filter;
-            let marker = if active { "▸" } else { " " };
+            let icon = match g.filter {
+                crate::app::GroupFilter::AllSubs => "≡",
+                crate::app::GroupFilter::Sub(_) => "◆",
+                crate::app::GroupFilter::Manual(_) => "◇",
+                crate::app::GroupFilter::Auto(_) => "⚡",
+                crate::app::GroupFilter::Local => "▣",
+            };
             let name_style = if active {
                 Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
             } else {
@@ -162,7 +168,7 @@ fn draw_groups(frame: &mut Frame, app: &App, area: Rect) {
             };
             Line::from(vec![
                 Span::styled(
-                    format!("{marker} "),
+                    format!("{icon} "),
                     Style::default().fg(if active { ACCENT } else { MUTED }),
                 ),
                 Span::styled(g.label.clone(), name_style),
@@ -188,6 +194,36 @@ fn draw_groups(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
+    if app.visible.is_empty() {
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(border_style(app.focus == Focus::Nodes))
+            .title(Line::from(vec![
+                Span::styled(" 节点 ", Style::default().fg(MUTED).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("{}  ", app.current_group_label()), Style::default().fg(ACCENT)),
+            ]))
+            .padding(Padding::horizontal(1));
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(""),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "这个分组还没有节点",
+                    Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "先到其他分组按 a 加入，或按 i 导入",
+                    Style::default().fg(BORDER),
+                )),
+            ])
+            .alignment(Alignment::Center)
+            .block(block),
+            area,
+        );
+        return;
+    }
+
     let rows: Vec<Row> = app
         .visible
         .iter()
@@ -431,10 +467,10 @@ fn draw_logs(frame: &mut Frame, app: &App, area: Rect) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(SURFACE2))
-        .title(Line::from(vec![
-            Span::styled(" 日志 ", Style::default().fg(MUTED).add_modifier(Modifier::BOLD)),
-            Span::styled("L 隐藏", Style::default().fg(BORDER)),
-        ]))
+        .title(Line::from(Span::styled(
+            " 日志 ",
+            Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+        )))
         .padding(Padding::horizontal(1));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
@@ -444,16 +480,12 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Mode::Input => &[("Enter", "确认"), ("Esc", "取消")],
         Mode::Help => &[("任意键", "关闭")],
         _ => &[
-            ("j/k", "移动"),
             ("Enter", "连接"),
-            ("t/T", "测速"),
-            ("e", "编辑"),
-            ("n/N", "新组/策略组"),
-            ("r", "改名"),
-            ("a/x", "加/移"),
+            ("t", "测速"),
             ("i", "导入"),
+            ("C", "内核"),
             (",", "设置"),
-            ("?", "帮助"),
+            ("?", "全部按键"),
             ("q", "退出"),
         ],
     };
@@ -637,6 +669,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         key("Tab", "切换分组 / 节点"),
         key("Enter", "连接选中节点"),
         key("s", "断开"),
+        key("C", "循环切换内核"),
         key("t / T", "测速选中 / 全部分组"),
         key("i", "导入链接或订阅"),
         key("/", "搜索"),
