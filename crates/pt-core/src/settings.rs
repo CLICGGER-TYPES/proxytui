@@ -35,6 +35,15 @@ pub enum ConnectStrategy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
+pub enum SystemProxyMode {
+    #[default]
+    Auto,
+    Clear,
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
 pub enum DomainStrategy {
     #[default]
     AsIs,
@@ -214,6 +223,8 @@ pub struct Settings {
     pub bind_interface: Option<String>,
     #[serde(default)]
     pub domain_strategy: DomainStrategy,
+    #[serde(default)]
+    pub system_proxy_mode: SystemProxyMode,
     #[serde(default = "default_bypass")]
     pub system_proxy_bypass: Vec<String>,
     #[serde(default)]
@@ -251,6 +262,7 @@ impl Default for Settings {
             auth_pass: None,
             bind_interface: None,
             domain_strategy: DomainStrategy::AsIs,
+            system_proxy_mode: SystemProxyMode::Auto,
             system_proxy_bypass: default_bypass(),
             fragment: false,
             geo_update_hours: 0,

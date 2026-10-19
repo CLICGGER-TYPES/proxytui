@@ -95,7 +95,11 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     if let Some(t) = app.traffic {
         spans.push(Span::raw("  "));
         spans.push(Span::styled(
-            format!("↑{}  ↓{}", fmt_bytes(t.upload), fmt_bytes(t.download)),
+            format!(
+                "↑{}/s  ↓{}/s",
+                fmt_bytes(app.traffic_rate.0 as u64),
+                fmt_bytes(app.traffic_rate.1 as u64)
+            ),
             Style::default().fg(GREEN),
         ));
         if t.connections > 0 {
@@ -458,6 +462,12 @@ fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
     }
     if let Some(ms) = app.latency.get(&n.id).and_then(|x| *x) {
         kv("延迟", format!("{ms} ms"));
+    }
+    if let Some(t) = app.traffic {
+        kv(
+            "本次流量",
+            format!("↑{}  ↓{}", fmt_bytes(t.upload), fmt_bytes(t.download)),
+        );
     }
     if let Some(sub) = subscription_of(app, n) {
         kv("来源", sub);
@@ -1382,6 +1392,20 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                 Style::default().fg(TEXT),
             ),
             Span::styled("  Enter 编辑  ←/→ 微调", Style::default().fg(BORDER)),
+        ],
+    ));
+    rows.push((
+        "系统代理".into(),
+        vec![
+            Span::styled(
+                match app.settings.system_proxy_mode {
+                    pt_core::settings::SystemProxyMode::Auto => "自动设置",
+                    pt_core::settings::SystemProxyMode::Clear => "清除",
+                    pt_core::settings::SystemProxyMode::Off => "不改变",
+                },
+                Style::default().fg(ACCENT),
+            ),
+            adj(),
         ],
     ));
     rows.push((

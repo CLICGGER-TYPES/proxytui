@@ -45,12 +45,11 @@ impl SystemProxy {
         self.backup_path.exists()
     }
 
-    pub fn enable(&self, host: &str, port: u16, bypass: &[String]) -> Result<()> {
-        if !Self::available() {
+    fn ensure_backup(&self) -> Result<()> {
+        if self.backup_path.exists() {
             return Ok(());
         }
-        if !self.backup_path.exists() {
-            let backup = Backup {
+        let backup = Backup {
                 mode: get("mode")?,
                 http_host: get("http host")?,
                 http_port: get("http port")?,
@@ -58,14 +57,21 @@ impl SystemProxy {
                 https_port: get("https port")?,
                 socks_host: get("socks host")?,
                 socks_port: get("socks port")?,
-                ignore_hosts: get("ignore-hosts")?,
-            };
-            if let Some(parent) = self.backup_path.parent() {
-                std::fs::create_dir_all(parent).ok();
-            }
-            std::fs::write(&self.backup_path, serde_json::to_vec_pretty(&backup)?)
-                .context("保存系统代理原始设置失败")?;
+            ignore_hosts: get("ignore-hosts")?,
+        };
+        if let Some(parent) = self.backup_path.parent() {
+            std::fs::create_dir_all(parent).ok();
         }
+        std::fs::write(&self.backup_path, serde_json::to_vec_pretty(&backup)?)
+            .context("保存系统代理原始设置失败")?;
+        Ok(())
+    }
+
+    pub fn enable(&self, host: &str, port: u16, bypass: &[String]) -> Result<()> {
+        if !Self::available() {
+            return Ok(());
+        }
+        self.ensure_backup()?;
 
         set("http host", host)?;
         set("http port", &port.to_string())?;
@@ -82,6 +88,16 @@ impl SystemProxy {
             set_raw("ignore-hosts", &format!("[{list}]"))?;
         }
         set("mode", "manual")?;
+        Ok(())
+    }
+
+    /// 清除系统代理（先备份原值，断开时仍可恢复）。
+    pub fn clear(&self) -> Result<()> {
+        if !Self::available() {
+            return Ok(());
+        }
+        self.ensure_backup()?;
+        set("mode", "none")?;
         Ok(())
     }
 

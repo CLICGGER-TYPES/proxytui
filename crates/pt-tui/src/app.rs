@@ -62,10 +62,11 @@ pub enum SettingsField {
     Dns,
     TestUrl,
     Concurrency,
+    SystemProxy,
     EditConfig,
 }
 
-pub const SETTINGS_ITEMS: usize = 23;
+pub const SETTINGS_ITEMS: usize = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupOp {
@@ -168,6 +169,8 @@ pub struct App {
     pub pending_delete: Option<Uuid>,
     pub pending_group_delete: Option<GroupFilter>,
     pub traffic: Option<pt_app::traffic::Traffic>,
+    pub traffic_rate: (f64, f64),
+    last_traffic_sample: Option<(Instant, u64, u64)>,
     pub testing: bool,
     pub test_done: usize,
     pub test_total: usize,
@@ -277,6 +280,8 @@ impl App {
             pending_delete: None,
             pending_group_delete: None,
             traffic: None,
+            traffic_rate: (0.0, 0.0),
+            last_traffic_sample: None,
             testing: false,
             test_done: 0,
             test_total: 0,
@@ -711,8 +716,17 @@ impl App {
         self.running = true;
         self.active_node = Some(node.id);
         let _ = self.store.meta_set("last_node", &node.id.to_string());
-        if let Err(e) = self.proxy.enable("127.0.0.1", self.settings.mixed_port, &self.settings.system_proxy_bypass) {
-            self.set_error(format!("已连接，但设置系统代理失败: {e}"));
+        let proxy_result = match self.settings.system_proxy_mode {
+            pt_core::settings::SystemProxyMode::Auto => self.proxy.enable(
+                "127.0.0.1",
+                self.settings.mixed_port,
+                &self.settings.system_proxy_bypass,
+            ),
+            pt_core::settings::SystemProxyMode::Clear => self.proxy.clear(),
+            pt_core::settings::SystemProxyMode::Off => Ok(()),
+        };
+        if let Err(e) = proxy_result {
+            self.set_error(format!("已连接，但系统代理处理失败: {e}"));
         }
         self.set_status(format!(
             "已连接: {}  ({}:{})",
@@ -1143,6 +1157,7 @@ impl App {
             19 => SettingsField::Dns,
             20 => SettingsField::TestUrl,
             21 => SettingsField::Concurrency,
+            22 => SettingsField::SystemProxy,
             _ => SettingsField::EditConfig,
         }
     }
@@ -1328,6 +1343,7 @@ impl App {
             SettingsField::ApiPort => self.begin_setting_input(SettingsField::ApiPort),
             SettingsField::TestUrl => self.begin_setting_input(SettingsField::TestUrl),
             SettingsField::Concurrency => self.begin_setting_input(SettingsField::Concurrency),
+            SettingsField::SystemProxy => self.cycle_system_proxy(),
             SettingsField::EditConfig => self.request_edit(),
         }
     }
@@ -1368,6 +1384,7 @@ impl App {
                 self.settings.test_concurrency = v.clamp(1, 32) as usize;
                 self.save_settings();
             }
+            SettingsField::SystemProxy => self.cycle_system_proxy(),
             SettingsField::TestUrl | SettingsField::EditConfig => {}
         }
     }
@@ -1471,6 +1488,23 @@ impl App {
                 pt_core::settings::RouteMode::Rule => "规则",
                 pt_core::settings::RouteMode::Global => "全局代理",
                 pt_core::settings::RouteMode::Direct => "全部直连",
+            }
+        ));
+    }
+
+    pub fn cycle_system_proxy(&mut self) {
+        self.settings.system_proxy_mode = match self.settings.system_proxy_mode {
+            pt_core::settings::SystemProxyMode::Auto => pt_core::settings::SystemProxyMode::Clear,
+            pt_core::settings::SystemProxyMode::Clear => pt_core::settings::SystemProxyMode::Off,
+            pt_core::settings::SystemProxyMode::Off => pt_core::settings::SystemProxyMode::Auto,
+        };
+        self.save_settings();
+        self.set_status(format!(
+            "系统代理: {}",
+            match self.settings.system_proxy_mode {
+                pt_core::settings::SystemProxyMode::Auto => "自动设置",
+                pt_core::settings::SystemProxyMode::Clear => "清除",
+                pt_core::settings::SystemProxyMode::Off => "不改变",
             }
         ));
     }
@@ -2197,6 +2231,19 @@ impl App {
             } else {
                 None
             };
+            if let Some(t) = self.traffic {
+                if let Some((at, up, down)) = self.last_traffic_sample {
+                    let dt = at.elapsed().as_secs_f64().max(0.1);
+                    self.traffic_rate = (
+                        (t.upload.saturating_sub(up)) as f64 / dt,
+                        (t.download.saturating_sub(down)) as f64 / dt,
+                    );
+                }
+                self.last_traffic_sample = Some((Instant::now(), t.upload, t.download));
+            } else {
+                self.traffic_rate = (0.0, 0.0);
+                self.last_traffic_sample = None;
+            }
         }
 
         if self.last_auto_tick.elapsed() < Duration::from_secs(20) {
