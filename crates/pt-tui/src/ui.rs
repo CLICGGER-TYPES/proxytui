@@ -46,6 +46,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Routing => draw_routing(frame, app, area),
         Mode::SubEdit => draw_sub_edit(frame, app, area),
         Mode::RuleEdit => draw_rule_edit(frame, app, area),
+        Mode::DnsEdit => draw_dns_edit(frame, app, area),
         Mode::PickGroup => draw_pick_group(frame, app, area),
         Mode::Normal => {}
     }
@@ -540,6 +541,10 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             "",
         ),
         Mode::PickGroup => (&[("j/k", "选择"), ("Enter", "确认"), ("Esc", "取消")], ""),
+        Mode::DnsEdit => (
+            &[("j/k", "选择"), ("Enter", "编辑/切换"), ("Esc", "返回设置")],
+            "",
+        ),
         Mode::RuleEdit => (
             &[
                 ("j/k", "选择"),
@@ -637,6 +642,14 @@ fn draw_input(frame: &mut Frame, app: &App) {
                 _ => " 重命名分组 ",
             },
             "输入分组名称",
+        ),
+        InputKind::DnsField => (
+            match app.dns_cursor {
+                1 => " 直连 DNS ",
+                2 => " 远程 DNS（支持 https://） ",
+                _ => " DNS ",
+            },
+            "",
         ),
         InputKind::RuleField => (
             match app.rule_field {
@@ -871,6 +884,73 @@ fn draw_routing(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_stateful_widget(list, area, &mut state);
 }
 
+fn draw_dns_edit(frame: &mut Frame, app: &App, area: Rect) {
+    let area = centered(72, 9, area);
+    let onoff = |b: bool| {
+        Span::styled(
+            if b { "开启" } else { "关闭" },
+            Style::default().fg(if b { GREEN } else { MUTED }),
+        )
+    };
+    let rows: Vec<(&str, Vec<Span>)> = vec![
+        (
+            "启用",
+            vec![onoff(app.settings.dns.enabled), Span::styled("  ←/→ 切换", Style::default().fg(BORDER))],
+        ),
+        (
+            "直连 DNS",
+            vec![
+                Span::styled(app.settings.dns.direct.clone(), Style::default().fg(TEXT)),
+                Span::styled("  Enter 编辑", Style::default().fg(BORDER)),
+            ],
+        ),
+        (
+            "远程 DNS",
+            vec![
+                Span::styled(app.settings.dns.remote.clone(), Style::default().fg(TEXT)),
+                Span::styled("  Enter 编辑", Style::default().fg(BORDER)),
+            ],
+        ),
+    ];
+    let mut lines = vec![Line::from("")];
+    for (i, (name, value)) in rows.into_iter().enumerate() {
+        let selected = i == app.dns_cursor;
+        lines.push(Line::from(vec![
+            Span::styled(
+                if selected { " ▸ " } else { "   " },
+                Style::default().fg(if selected { ACCENT } else { BORDER }),
+            ),
+            Span::styled(format!(" {}", pad_label(name, 10)), Style::default().fg(MUTED)),
+            Span::styled(
+                if selected { "" } else { "" },
+                Style::default(),
+            ),
+        ].into_iter().chain(value.into_iter()).collect::<Vec<_>>()));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        " 说明：sing-box / Xray 生效；mihomo 暂不接管 DNS",
+        Style::default().fg(BORDER),
+    )));
+    lines.push(Line::from(Span::styled(
+        " j/k 选择   Enter 编辑/切换   Esc 返回设置",
+        Style::default().fg(BORDER),
+    )));
+
+    frame.render_widget(Clear, area);
+    fill(area, frame);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title(Span::styled(" DNS 设置 ", Style::default().fg(ACCENT)))
+                .border_style(Style::default().fg(ACCENT))
+                .padding(Padding::horizontal(1)),
+        ),
+        area,
+    );
+}
+
 fn draw_rule_edit(frame: &mut Frame, app: &App, area: Rect) {
     let area = centered(82, 14, area);
     let Some(idx) = app.rule_edit_idx else { return };
@@ -1039,7 +1119,10 @@ fn draw_sub_edit(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
-    let area = centered(80, 19, area);
+    let item_count = crate::app::SETTINGS_ITEMS as u16;
+    let max_h = area.height.saturating_sub(2).max(8);
+    let height = (item_count + 4).min(max_h);
+    let area = centered(84, height, area);
 
     let label = |k: &str| Span::styled(format!(" {}", pad_label(k, 12)), Style::default().fg(MUTED));
     let onoff = |b: bool| {
@@ -1048,6 +1131,7 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(if b { GREEN } else { MUTED }),
         )
     };
+    let adj = || Span::styled("  ←/→ 切换", Style::default().fg(BORDER));
 
     let mut rows: Vec<(String, Vec<Span>)> = Vec::new();
     rows.push((
@@ -1057,7 +1141,7 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                 format!("{} {}", app.settings.core.binary(), app.core_version),
                 Style::default().fg(ACCENT),
             ),
-            Span::styled("  ←/→ 切换", Style::default().fg(BORDER)),
+            adj(),
         ],
     ));
     rows.push((
@@ -1070,16 +1154,31 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                 },
                 Style::default().fg(ACCENT),
             ),
-            Span::styled("  ←/→ 切换", Style::default().fg(BORDER)),
+            adj(),
+        ],
+    ));
+    rows.push(("启动连接".into(), vec![onoff(app.settings.auto_connect), adj()]));
+    rows.push(("TUN".into(), vec![onoff(app.settings.tun.enabled), adj()]));
+    rows.push((
+        "TUN 栈".into(),
+        vec![
+            Span::styled(
+                match app.settings.tun.stack {
+                    pt_core::settings::TunStack::Mixed => "mixed",
+                    pt_core::settings::TunStack::System => "system",
+                    pt_core::settings::TunStack::Gvisor => "gvisor",
+                },
+                Style::default().fg(ACCENT),
+            ),
+            adj(),
         ],
     ));
     rows.push((
-        "启动连接".into(),
-        vec![onoff(app.settings.auto_connect), Span::styled("  ←/→ 切换", Style::default().fg(BORDER))],
-    ));
-    rows.push((
-        "TUN".into(),
-        vec![onoff(app.settings.tun.enabled), Span::styled("  ←/→ 切换", Style::default().fg(BORDER))],
+        "TUN MTU".into(),
+        vec![
+            Span::styled(app.settings.tun.mtu.to_string(), Style::default().fg(TEXT)),
+            Span::styled("  Enter 编辑  ←/→ 微调", Style::default().fg(BORDER)),
+        ],
     ));
     rows.push((
         "混合端口".into(),
@@ -1095,6 +1194,54 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled("  Enter 编辑  ←/→ 微调", Style::default().fg(BORDER)),
         ],
     ));
+    rows.push(("允许局域网".into(), vec![onoff(app.settings.allow_lan), adj()]));
+    rows.push((
+        "认证用户".into(),
+        vec![
+            Span::styled(
+                app.settings.auth_user.clone().unwrap_or_else(|| "无".into()),
+                Style::default().fg(TEXT),
+            ),
+            Span::styled("  Enter 编辑", Style::default().fg(BORDER)),
+        ],
+    ));
+    rows.push((
+        "认证密码".into(),
+        vec![
+            Span::styled(
+                if app.settings.auth_pass.is_some() { "已设置" } else { "无" },
+                Style::default().fg(TEXT),
+            ),
+            Span::styled("  Enter 编辑", Style::default().fg(BORDER)),
+        ],
+    ));
+    rows.push((
+        "日志级别".into(),
+        vec![
+            Span::styled(app.settings.log_level.clone(), Style::default().fg(ACCENT)),
+            adj(),
+        ],
+    ));
+    rows.push((
+        "绑定网卡".into(),
+        vec![
+            Span::styled(
+                app.settings
+                    .bind_interface
+                    .clone()
+                    .unwrap_or_else(|| "无".into()),
+                Style::default().fg(TEXT),
+            ),
+            Span::styled("  Enter 编辑", Style::default().fg(BORDER)),
+        ],
+    ));
+    rows.push((
+        "UDP".into(),
+        vec![
+            onoff(app.settings.udp),
+            Span::styled("  ←/→ 切换（Xray）", Style::default().fg(BORDER)),
+        ],
+    ));
     rows.push((
         "路由模式".into(),
         vec![
@@ -1106,23 +1253,11 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                 },
                 Style::default().fg(ACCENT),
             ),
-            Span::styled("  ←/→ 切换", Style::default().fg(BORDER)),
+            adj(),
         ],
     ));
-    rows.push((
-        "绕过大陆".into(),
-        vec![
-            onoff(app.settings.routing.cn_direct),
-            Span::styled("  ←/→ 切换", Style::default().fg(BORDER)),
-        ],
-    ));
-    rows.push((
-        "广告拦截".into(),
-        vec![
-            onoff(app.settings.routing.block_ads),
-            Span::styled("  ←/→ 切换", Style::default().fg(BORDER)),
-        ],
-    ));
+    rows.push(("绕过大陆".into(), vec![onoff(app.settings.routing.cn_direct), adj()]));
+    rows.push(("广告拦截".into(), vec![onoff(app.settings.routing.block_ads), adj()]));
     rows.push((
         "自定义规则".into(),
         vec![
@@ -1133,11 +1268,6 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled("  Enter 管理", Style::default().fg(BORDER)),
         ],
     ));
-    let url = if app.settings.test_url.chars().count() > 36 {
-        format!("{}…", app.settings.test_url.chars().take(35).collect::<String>())
-    } else {
-        app.settings.test_url.clone()
-    };
     rows.push((
         "域名解析".into(),
         vec![
@@ -1148,6 +1278,21 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled("  ←/→ 切换（仅 Xray）", Style::default().fg(BORDER)),
         ],
     ));
+    rows.push((
+        "DNS 设置".into(),
+        vec![
+            Span::styled(
+                if app.settings.dns.enabled { "启用" } else { "关闭" },
+                Style::default().fg(if app.settings.dns.enabled { GREEN } else { MUTED }),
+            ),
+            Span::styled("  Enter 管理", Style::default().fg(BORDER)),
+        ],
+    ));
+    let url = if app.settings.test_url.chars().count() > 34 {
+        format!("{}…", app.settings.test_url.chars().take(33).collect::<String>())
+    } else {
+        app.settings.test_url.clone()
+    };
     rows.push((
         "测速 URL".into(),
         vec![
@@ -1167,11 +1312,18 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
     ));
     rows.push((
         "完整配置".into(),
-        vec![Span::styled("按 Enter 用 $EDITOR 打开", Style::default().fg(BORDER))],
+        vec![Span::styled(
+            "按 Enter 用 $EDITOR 打开",
+            Style::default().fg(BORDER),
+        )],
     ));
 
+    let visible = height.saturating_sub(4) as usize;
+    let offset = app
+        .settings_cursor
+        .saturating_sub(visible.saturating_sub(1));
     let mut lines = vec![Line::from("")];
-    for (i, (name, value)) in rows.into_iter().enumerate() {
+    for (i, (name, value)) in rows.into_iter().enumerate().skip(offset).take(visible) {
         let selected = i == app.settings_cursor;
         let mut spans = vec![
             Span::styled(
@@ -1200,7 +1352,14 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
         Paragraph::new(lines).block(
             Block::bordered()
                 .border_type(BorderType::Rounded)
-                .title(Span::styled(" 设置 ", Style::default().fg(ACCENT)))
+                .title(Span::styled(
+                    format!(
+                        " 设置 {}/{} ",
+                        app.settings_cursor + 1,
+                        crate::app::SETTINGS_ITEMS
+                    ),
+                    Style::default().fg(ACCENT),
+                ))
                 .border_style(Style::default().fg(ACCENT))
                 .padding(Padding::horizontal(1)),
         ),

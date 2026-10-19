@@ -23,6 +23,7 @@ pub enum Mode {
     Routing,
     SubEdit,
     RuleEdit,
+    DnsEdit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +34,7 @@ pub enum InputKind {
     SettingValue,
     SubField,
     RuleField,
+    DnsField,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,19 +43,28 @@ pub enum SettingsField {
     Strategy,
     AutoConnect,
     Tun,
+    TunStack,
+    TunMtu,
     MixedPort,
     ApiPort,
+    AllowLan,
+    AuthUser,
+    AuthPass,
+    LogLevel,
+    BindInterface,
+    Udp,
     RouteMode,
     CnDirect,
     BlockAds,
     Rules,
     DomainStrategy,
+    Dns,
     TestUrl,
     Concurrency,
     EditConfig,
 }
 
-pub const SETTINGS_ITEMS: usize = 14;
+pub const SETTINGS_ITEMS: usize = 23;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupOp {
@@ -130,6 +141,7 @@ pub struct App {
     pub rule_edit_idx: Option<usize>,
     pub rule_edit_cursor: usize,
     pub rule_field: usize,
+    pub dns_cursor: usize,
 
     pub mode: Mode,
     pub input_kind: InputKind,
@@ -234,6 +246,7 @@ impl App {
             rule_edit_idx: None,
             rule_edit_cursor: 0,
             rule_field: 0,
+            dns_cursor: 0,
             mode: Mode::Normal,
             input_kind: InputKind::Import,
             input: String::new(),
@@ -685,7 +698,7 @@ impl App {
         self.running = true;
         self.active_node = Some(node.id);
         let _ = self.store.meta_set("last_node", &node.id.to_string());
-        if let Err(e) = self.proxy.enable("127.0.0.1", self.settings.mixed_port) {
+        if let Err(e) = self.proxy.enable("127.0.0.1", self.settings.mixed_port, &self.settings.system_proxy_bypass) {
             self.set_error(format!("已连接，但设置系统代理失败: {e}"));
         }
         self.set_status(format!(
@@ -1099,17 +1112,137 @@ impl App {
             1 => SettingsField::Strategy,
             2 => SettingsField::AutoConnect,
             3 => SettingsField::Tun,
-            4 => SettingsField::MixedPort,
-            5 => SettingsField::ApiPort,
-            6 => SettingsField::RouteMode,
-            7 => SettingsField::CnDirect,
-            8 => SettingsField::BlockAds,
-            9 => SettingsField::Rules,
-            10 => SettingsField::DomainStrategy,
-            11 => SettingsField::TestUrl,
-            12 => SettingsField::Concurrency,
+            4 => SettingsField::TunStack,
+            5 => SettingsField::TunMtu,
+            6 => SettingsField::MixedPort,
+            7 => SettingsField::ApiPort,
+            8 => SettingsField::AllowLan,
+            9 => SettingsField::AuthUser,
+            10 => SettingsField::AuthPass,
+            11 => SettingsField::LogLevel,
+            12 => SettingsField::BindInterface,
+            13 => SettingsField::Udp,
+            14 => SettingsField::RouteMode,
+            15 => SettingsField::CnDirect,
+            16 => SettingsField::BlockAds,
+            17 => SettingsField::Rules,
+            18 => SettingsField::DomainStrategy,
+            19 => SettingsField::Dns,
+            20 => SettingsField::TestUrl,
+            21 => SettingsField::Concurrency,
             _ => SettingsField::EditConfig,
         }
+    }
+
+    pub fn open_dns(&mut self) {
+        self.dns_cursor = 0;
+        self.mode = Mode::DnsEdit;
+    }
+
+    pub fn close_dns(&mut self) {
+        self.mode = Mode::Settings;
+    }
+
+    pub fn dns_down(&mut self) {
+        if self.dns_cursor < 2 {
+            self.dns_cursor += 1;
+        }
+    }
+
+    pub fn dns_up(&mut self) {
+        self.dns_cursor = self.dns_cursor.saturating_sub(1);
+    }
+
+    pub fn dns_adjust(&mut self, _delta: i32) {
+        if self.dns_cursor == 0 {
+            self.settings.dns.enabled = !self.settings.dns.enabled;
+            self.save_settings();
+            self.set_status(format!(
+                "DNS 已{}",
+                if self.settings.dns.enabled { "启用" } else { "关闭" }
+            ));
+        }
+    }
+
+    pub fn dns_activate(&mut self) {
+        match self.dns_cursor {
+            0 => self.dns_adjust(1),
+            1 => self.begin_dns_input(1),
+            2 => self.begin_dns_input(2),
+            _ => {}
+        }
+    }
+
+    fn begin_dns_input(&mut self, field: usize) {
+        self.dns_cursor = field;
+        self.input = match field {
+            1 => self.settings.dns.direct.clone(),
+            2 => self.settings.dns.remote.clone(),
+            _ => String::new(),
+        };
+        self.input_kind = InputKind::DnsField;
+        self.mode = Mode::Input;
+    }
+
+    pub fn apply_dns_input(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            self.set_error("DNS 地址不能为空");
+            return;
+        }
+        match self.dns_cursor {
+            1 => self.settings.dns.direct = text.to_string(),
+            2 => self.settings.dns.remote = text.to_string(),
+            _ => return,
+        }
+        self.save_settings();
+        self.set_status("DNS 设置已保存");
+    }
+
+    pub fn cycle_tun_stack(&mut self) {
+        self.settings.tun.stack = match self.settings.tun.stack {
+            pt_core::settings::TunStack::Mixed => pt_core::settings::TunStack::System,
+            pt_core::settings::TunStack::System => pt_core::settings::TunStack::Gvisor,
+            pt_core::settings::TunStack::Gvisor => pt_core::settings::TunStack::Mixed,
+        };
+        self.save_settings();
+        self.set_status(format!(
+            "TUN 栈: {}",
+            match self.settings.tun.stack {
+                pt_core::settings::TunStack::Mixed => "mixed",
+                pt_core::settings::TunStack::System => "system",
+                pt_core::settings::TunStack::Gvisor => "gvisor",
+            }
+        ));
+    }
+
+    pub fn toggle_allow_lan(&mut self) {
+        self.settings.allow_lan = !self.settings.allow_lan;
+        self.save_settings();
+        self.set_status(format!(
+            "局域网访问已{}",
+            if self.settings.allow_lan { "开启" } else { "关闭" }
+        ));
+    }
+
+    pub fn toggle_udp(&mut self) {
+        self.settings.udp = !self.settings.udp;
+        self.save_settings();
+        self.set_status(format!(
+            "UDP 已{}（Xray）",
+            if self.settings.udp { "开启" } else { "关闭" }
+        ));
+    }
+
+    pub fn cycle_log_level(&mut self) {
+        self.settings.log_level = match self.settings.log_level.as_str() {
+            "debug" => "info".into(),
+            "info" => "warn".into(),
+            "warn" => "error".into(),
+            _ => "debug".into(),
+        };
+        self.save_settings();
+        self.set_status(format!("日志级别: {}", self.settings.log_level));
     }
 
     /// Enter / Space：切换开关，或进入数值编辑。
@@ -1119,6 +1252,15 @@ impl App {
             SettingsField::Strategy => self.toggle_strategy(),
             SettingsField::AutoConnect => self.toggle_auto_connect(),
             SettingsField::Tun => self.toggle_tun(),
+            SettingsField::TunStack => self.cycle_tun_stack(),
+            SettingsField::TunMtu => self.begin_setting_input(SettingsField::TunMtu),
+            SettingsField::AllowLan => self.toggle_allow_lan(),
+            SettingsField::AuthUser => self.begin_setting_input(SettingsField::AuthUser),
+            SettingsField::AuthPass => self.begin_setting_input(SettingsField::AuthPass),
+            SettingsField::LogLevel => self.cycle_log_level(),
+            SettingsField::BindInterface => self.begin_setting_input(SettingsField::BindInterface),
+            SettingsField::Udp => self.toggle_udp(),
+            SettingsField::Dns => self.open_dns(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
             SettingsField::RouteMode => self.cycle_route_mode(),
             SettingsField::BlockAds => self.toggle_block_ads(),
@@ -1139,6 +1281,15 @@ impl App {
             SettingsField::Strategy => self.toggle_strategy(),
             SettingsField::AutoConnect => self.toggle_auto_connect(),
             SettingsField::Tun => self.toggle_tun(),
+            SettingsField::TunStack => self.cycle_tun_stack(),
+            SettingsField::TunMtu => self.begin_setting_input(SettingsField::TunMtu),
+            SettingsField::AllowLan => self.toggle_allow_lan(),
+            SettingsField::AuthUser => self.begin_setting_input(SettingsField::AuthUser),
+            SettingsField::AuthPass => self.begin_setting_input(SettingsField::AuthPass),
+            SettingsField::LogLevel => self.cycle_log_level(),
+            SettingsField::BindInterface => self.begin_setting_input(SettingsField::BindInterface),
+            SettingsField::Udp => self.toggle_udp(),
+            SettingsField::Dns => self.open_dns(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
             SettingsField::RouteMode => self.cycle_route_mode(),
             SettingsField::BlockAds => self.toggle_block_ads(),
@@ -1170,6 +1321,12 @@ impl App {
             SettingsField::ApiPort => self.settings.api_port.to_string(),
             SettingsField::TestUrl => self.settings.test_url.clone(),
             SettingsField::Concurrency => self.settings.test_concurrency.to_string(),
+            SettingsField::TunMtu => self.settings.tun.mtu.to_string(),
+            SettingsField::AuthUser => self.settings.auth_user.clone().unwrap_or_default(),
+            SettingsField::AuthPass => self.settings.auth_pass.clone().unwrap_or_default(),
+            SettingsField::BindInterface => {
+                self.settings.bind_interface.clone().unwrap_or_default()
+            }
             _ => String::new(),
         };
         self.input_kind = InputKind::SettingValue;
@@ -1206,6 +1363,30 @@ impl App {
                 }
                 _ => self.set_error("并发必须是 1-32 的数字"),
             },
+            SettingsField::TunMtu => match text.parse::<u16>() {
+                Ok(v) if (1280..=9000).contains(&v) => {
+                    self.settings.tun.mtu = v;
+                    self.save_settings();
+                    self.set_status(format!("TUN MTU 已设为 {v}"));
+                }
+                _ => self.set_error("MTU 必须是 1280-9000 的数字"),
+            },
+            SettingsField::AuthUser => {
+                self.settings.auth_user = Some(text.to_string()).filter(|s| !s.is_empty());
+                self.save_settings();
+                self.set_status("认证用户已更新");
+            }
+            SettingsField::AuthPass => {
+                self.settings.auth_pass = Some(text.to_string()).filter(|s| !s.is_empty());
+                self.save_settings();
+                self.set_status("认证密码已更新");
+            }
+            SettingsField::BindInterface => {
+                self.settings.bind_interface =
+                    Some(text.to_string()).filter(|s| !s.is_empty());
+                self.save_settings();
+                self.set_status("绑定网卡已更新");
+            }
             SettingsField::TestUrl => {
                 if text.is_empty() {
                     self.set_error("测速 URL 不能为空");

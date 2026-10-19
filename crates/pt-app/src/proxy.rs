@@ -14,6 +14,7 @@ struct Backup {
     https_port: String,
     socks_host: String,
     socks_port: String,
+    ignore_hosts: String,
 }
 
 /// GNOME 系统代理管理。仅在 gsettings 与 schema 可用时生效。
@@ -44,7 +45,7 @@ impl SystemProxy {
         self.backup_path.exists()
     }
 
-    pub fn enable(&self, host: &str, port: u16) -> Result<()> {
+    pub fn enable(&self, host: &str, port: u16, bypass: &[String]) -> Result<()> {
         if !Self::available() {
             return Ok(());
         }
@@ -57,6 +58,7 @@ impl SystemProxy {
                 https_port: get("https port")?,
                 socks_host: get("socks host")?,
                 socks_port: get("socks port")?,
+                ignore_hosts: get("ignore-hosts")?,
             };
             if let Some(parent) = self.backup_path.parent() {
                 std::fs::create_dir_all(parent).ok();
@@ -71,6 +73,14 @@ impl SystemProxy {
         set("https port", &port.to_string())?;
         set("socks host", host)?;
         set("socks port", &port.to_string())?;
+        if !bypass.is_empty() {
+            let list = bypass
+                .iter()
+                .map(|x| format!("'{}'", x.replace('\'', "")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            set_raw("ignore-hosts", &format!("[{list}]"))?;
+        }
         set("mode", "manual")?;
         Ok(())
     }
@@ -88,6 +98,7 @@ impl SystemProxy {
         set("https port", &b.https_port)?;
         set("socks host", &b.socks_host)?;
         set("socks port", &b.socks_port)?;
+        set_raw("ignore-hosts", &b.ignore_hosts)?;
         set(&"mode", &b.mode)?;
         std::fs::remove_file(&self.backup_path).ok();
         Ok(())
@@ -106,6 +117,21 @@ fn get(key: &str) -> Result<String> {
         bail!("gsettings get {key} 失败");
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_string())
+}
+
+fn set_raw(key: &str, value: &str) -> Result<()> {
+    let parts: Vec<&str> = key.split(' ').collect();
+    let mut args = vec!["set", SCHEMA];
+    args.extend(parts);
+    args.push(value);
+    let out = Command::new("gsettings")
+        .args(&args)
+        .output()
+        .context("执行 gsettings set 失败")?;
+    if !out.status.success() {
+        bail!("gsettings set {key} 失败");
+    }
+    Ok(())
 }
 
 fn set(key: &str, value: &str) -> Result<()> {

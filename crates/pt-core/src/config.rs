@@ -428,7 +428,7 @@ pub fn xray_config(node: &Node, s: &Settings) -> Result<String> {
     let rules = xray_rules(s);
 
     let mut config = json!({
-        "log": { "loglevel": s.log_level },
+        "log": { "loglevel": if s.log_level == "warn" { "warning" } else { &s.log_level } },
         "inbounds": inbounds,
         "outbounds": [
             outbound,
@@ -656,7 +656,7 @@ pub fn mihomo_config(node: &Node, s: &Settings) -> Result<String> {
             RouteMode::Rule => "rule",
         }),
     );
-    root.insert("log-level".into(), json!(s.log_level));
+    root.insert("log-level".into(), json!(if s.log_level == "warn" { "warning" } else { &s.log_level }));
     root.insert("ipv6".into(), json!(true));
     if let (Some(user), Some(pass)) = (
         s.auth_user.as_deref().filter(|x| !x.is_empty()),

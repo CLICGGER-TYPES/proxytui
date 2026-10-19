@@ -22,6 +22,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 } else if app.input_kind == InputKind::RuleField {
                     app.input.clear();
                     app.mode = Mode::RuleEdit;
+                } else if app.input_kind == InputKind::DnsField {
+                    app.input.clear();
+                    app.mode = Mode::DnsEdit;
                 } else {
                     app.mode = Mode::Normal;
                     if app.input_kind == InputKind::Search {
@@ -62,6 +65,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                         app.mode = Mode::RuleEdit;
                         app.apply_rule_input(&text);
                     }
+                    InputKind::DnsField => {
+                        app.mode = Mode::DnsEdit;
+                        app.apply_dns_input(&text);
+                    }
                 }
             }
             KeyCode::Backspace => {
@@ -72,7 +79,13 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 }
             }
             KeyCode::Char(c) => {
-                if key.modifiers.contains(KeyModifiers::CONTROL) && c == 'c' {
+                if key.modifiers.contains(KeyModifiers::CONTROL) && c == 'u' {
+                    app.input.clear();
+                    if app.input_kind == InputKind::Search {
+                        app.search.clear();
+                        app.rebuild_visible();
+                    }
+                } else if key.modifiers.contains(KeyModifiers::CONTROL) && c == 'c' {
                     app.mode = Mode::Normal;
                     app.input.clear();
                 } else {
@@ -104,6 +117,20 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => app.confirm_delete(),
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => app.cancel_confirm(),
+            _ => {}
+        }
+        return;
+    }
+
+    if app.mode == Mode::DnsEdit {
+        match key.code {
+            KeyCode::Esc => app.close_dns(),
+            KeyCode::Char('j') | KeyCode::Down => app.dns_down(),
+            KeyCode::Char('k') | KeyCode::Up => app.dns_up(),
+            KeyCode::Enter | KeyCode::Char(' ') => app.dns_activate(),
+            KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l') => {
+                app.dns_adjust(1)
+            }
             _ => {}
         }
         return;
