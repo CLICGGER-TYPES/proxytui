@@ -1515,23 +1515,9 @@ impl App {
             SettingsField::TunStack => self.cycle_tun_stack(),
             SettingsField::TunMtu => self.begin_setting_input(SettingsField::TunMtu),
             SettingsField::AllowLan => self.toggle_allow_lan(),
-            SettingsField::AuthUser => self.begin_setting_input(SettingsField::AuthUser),
-            SettingsField::AuthPass => self.begin_setting_input(SettingsField::AuthPass),
+            SettingsField::AuthUser | SettingsField::AuthPass | SettingsField::BindInterface => {}
             SettingsField::LogLevel => self.cycle_log_level(),
-            SettingsField::BindInterface => self.begin_setting_input(SettingsField::BindInterface),
             SettingsField::Udp => self.toggle_udp(),
-            SettingsField::Sniff => {
-                self.settings.sniff = !self.settings.sniff;
-                self.save_settings();
-            }
-            SettingsField::RouteOnly => {
-                self.settings.route_only = !self.settings.route_only;
-                self.save_settings();
-            }
-            SettingsField::Fragment => {
-                self.settings.fragment = !self.settings.fragment;
-                self.save_settings();
-            }
             SettingsField::LanPort => self.begin_setting_input(SettingsField::LanPort),
             SettingsField::Sniff => {
                 self.settings.sniff = !self.settings.sniff;
@@ -1584,23 +1570,9 @@ impl App {
             SettingsField::TunStack => self.cycle_tun_stack(),
             SettingsField::TunMtu => self.begin_setting_input(SettingsField::TunMtu),
             SettingsField::AllowLan => self.toggle_allow_lan(),
-            SettingsField::AuthUser => self.begin_setting_input(SettingsField::AuthUser),
-            SettingsField::AuthPass => self.begin_setting_input(SettingsField::AuthPass),
+            SettingsField::AuthUser | SettingsField::AuthPass | SettingsField::BindInterface => {}
             SettingsField::LogLevel => self.cycle_log_level(),
-            SettingsField::BindInterface => self.begin_setting_input(SettingsField::BindInterface),
             SettingsField::Udp => self.toggle_udp(),
-            SettingsField::Sniff => {
-                self.settings.sniff = !self.settings.sniff;
-                self.save_settings();
-            }
-            SettingsField::RouteOnly => {
-                self.settings.route_only = !self.settings.route_only;
-                self.save_settings();
-            }
-            SettingsField::Fragment => {
-                self.settings.fragment = !self.settings.fragment;
-                self.save_settings();
-            }
             SettingsField::LanPort => self.begin_setting_input(SettingsField::LanPort),
             SettingsField::Sniff => {
                 self.settings.sniff = !self.settings.sniff;

@@ -33,8 +33,14 @@
 ## 安装
 
 ```bash
-cargo build --release
-install -m755 target/release/proxytui ~/.local/bin/proxytui
+./scripts/build-release.sh
+tar xzf dist/proxytui-*-linux-x86_64.tar.gz
+install -m755 proxytui-*/proxytui ~/.local/bin/proxytui
+
+# 常驻服务（先用 TUI 连接过一次，daemon 会读取上次节点）
+cp proxytui-*/proxytui.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now proxytui
 ```
 
 核心二选一（按需安装）：
@@ -132,6 +138,12 @@ crates/pt-app    存储、订阅拉取、进程管理、系统代理
 crates/pt-tui    ratatui 界面
 crates/pt-cli    二进制入口
 ```
+
+## 与 v2rayN 互通
+
+- 导入：标准分享链接、base64 链接列表、Clash YAML、sing-box JSON、SIP008
+- 导出：`proxytui export` 输出标准分享链接，可直接被 v2rayN 导入
+- 不支持 v2rayN 的本地数据库整库导入（没有稳定公开格式）
 
 ## 已知限制
 
