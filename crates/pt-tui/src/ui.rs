@@ -17,6 +17,8 @@ const RED: Color = Color::Rgb(0xf7, 0x76, 0x8e);
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
+    // 先清屏，避免切换分组/缩放后旧表格残留成单列字符
+    frame.render_widget(Clear, area);
     let chunks = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(if app.testing { 1 } else { 0 }),
@@ -212,7 +214,7 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
                 )),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "先到其他分组按 a 加入，或按 i 导入",
+                    "先到其他分组按 m 加入，或按 i 导入",
                     Style::default().fg(BORDER),
                 )),
             ])
