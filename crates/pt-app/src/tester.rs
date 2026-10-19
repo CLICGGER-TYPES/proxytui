@@ -50,6 +50,12 @@ pub fn real_test(node: &Node, settings: &Settings, core: CoreKind) -> Result<u32
 
     let spec = CoreSpec::detect(core)?;
     let mut sup = Supervisor::new(spec, &dir);
+    if core == CoreKind::Xray {
+        let g = crate::geo::geo_dir(&settings.ruleset_dir);
+        if crate::geo::has_xray_geo(&g) {
+            sup.set_envs(vec![("XRAY_LOCATION_ASSET".into(), g.to_string_lossy().to_string())]);
+        }
+    }
 
     let result = (|| -> Result<u32> {
         sup.write_and_check(&config)?;
@@ -93,6 +99,12 @@ pub fn speed_test(node: &Node, settings: &Settings, core: CoreKind) -> Result<f6
     std::fs::create_dir_all(&dir)?;
     let spec = CoreSpec::detect(core)?;
     let mut sup = Supervisor::new(spec, &dir);
+    if core == CoreKind::Xray {
+        let g = crate::geo::geo_dir(&settings.ruleset_dir);
+        if crate::geo::has_xray_geo(&g) {
+            sup.set_envs(vec![("XRAY_LOCATION_ASSET".into(), g.to_string_lossy().to_string())]);
+        }
+    }
 
     let result = (|| -> Result<f64> {
         sup.write_and_check(&config)?;

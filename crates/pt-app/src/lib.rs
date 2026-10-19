@@ -1,4 +1,5 @@
 pub mod fetch;
+pub mod geo;
 pub mod proxy;
 pub mod ruleset;
 pub mod store;

@@ -53,6 +53,8 @@ enum Cmd {
     Restore { path: String },
     /// 导出节点分享链接
     Export,
+    /// 更新 Xray geo 文件和 sing-box 规则集
+    GeoUpdate,
 
     /// 输出当前选中节点的 core 配置（调试用）
     Render {
@@ -84,6 +86,7 @@ fn main() -> Result<()> {
         Cmd::Backup { path } => backup(&path),
         Cmd::Restore { path } => restore(&path),
         Cmd::Export => export(),
+        Cmd::GeoUpdate => geo_update(),
         Cmd::Render { core, node } => render(&core, node.as_deref()),
         Cmd::Edit { node } => edit(&node),
         Cmd::Doctor => doctor(),
@@ -308,6 +311,20 @@ fn export() -> Result<()> {
         }
     }
     eprintln!("没有原始分享链接的节点: {missing}");
+    Ok(())
+}
+
+fn geo_update() -> Result<()> {
+    let store = open_store()?;
+    let settings = settings_with_rulesets(&store)?;
+    let dir = pt_app::geo::geo_dir(&settings.ruleset_dir);
+    println!("更新 Xray geo 文件到 {} ...", dir.display());
+    pt_app::geo::ensure_xray_geo(&dir, true)?;
+    println!("Xray geo: ok");
+    let ruleset = std::path::PathBuf::from(&settings.ruleset_dir);
+    pt_app::ruleset::ensure_cn(&ruleset)?;
+    pt_app::ruleset::ensure_ads(&ruleset)?;
+    println!("sing-box rule sets: ok");
     Ok(())
 }
 

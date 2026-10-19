@@ -16,6 +16,7 @@
   - 自定义规则优先于“绕过大陆”，可覆盖国内域名/IP
   - 规则编辑用 `$EDITOR` 打开单条 JSON
 - DNS：直连 / 远程 DoH / Bootstrap / 阻止 AAAA；sing-box、Xray 生效，mihomo 暂不接管
+- Geo：Xray geoip.dat/geosite.dat 自动下载与定时更新；sing-box rule-set 同步更新
 - 连接管理：配置校验 → 启动 → 端口探活，失败自动回滚
 - TUI 重启自动接管仍在运行的 core，不中断代理；`R` 手动重启 core
 - 记住上次分组/节点，启动自动恢复（设置页 `a` 开关）
@@ -68,6 +69,7 @@ proxytui speed <name>    # 下载测速
 proxytui backup <path>   # 备份数据库
 proxytui restore <path>  # 恢复数据库
 proxytui export          # 导出分享链接
+proxytui geo-update      # 更新 Geo 文件与规则集
 proxytui edit <name>     # 用 $EDITOR 编辑节点 JSON
 proxytui doctor          # 环境自检
 ```

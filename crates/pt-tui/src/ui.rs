@@ -740,6 +740,7 @@ fn draw_input(frame: &mut Frame, app: &App) {
                 Some(TestUrl) => (" 设置测速 URL ", "http://..."),
                 Some(Concurrency) => (" 设置测速并发 ", "1-32"),
                 Some(DnsBootstrap) => (" 设置 Bootstrap DNS ", "可为空，例如 223.5.5.5"),
+                Some(GeoHours) => (" Geo 自动更新间隔 ", "小时，0=关闭"),
                 _ => (" 设置 ", ""),
             }
         }
@@ -1553,6 +1554,20 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                     Span::styled(app.settings.test_concurrency.to_string(), Style::default().fg(TEXT)),
                     Span::styled("  Enter/←→", Style::default().fg(BORDER)),
                 ],
+            ),
+            GeoHours => (
+                "Geo 更新".into(),
+                vec![
+                    Span::styled(
+                        format!("{} 小时（0=关闭）", app.settings.geo_update_hours),
+                        Style::default().fg(TEXT),
+                    ),
+                    Span::styled("  Enter/←→", Style::default().fg(BORDER)),
+                ],
+            ),
+            GeoUpdate => (
+                "更新 Geo".into(),
+                vec![Span::styled("Enter 立即下载", Style::default().fg(BORDER))],
             ),
             LogLevel => (
                 "日志级别".into(),

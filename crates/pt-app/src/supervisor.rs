@@ -98,6 +98,7 @@ pub struct Supervisor {
     child: Option<Child>,
     /// 接管的上一个 TUI 实例留下的 core 进程
     adopted_pid: Option<i32>,
+    envs: Vec<(String, String)>,
     log_path: PathBuf,
     log_cache: Mutex<LogCache>,
     pub started_at: Option<Instant>,
@@ -112,6 +113,7 @@ impl Supervisor {
             run_dir,
             child: None,
             adopted_pid: None,
+            envs: Vec::new(),
             log_cache: Mutex::new(LogCache {
                 offset: 0,
                 lines: VecDeque::with_capacity(LOG_CAPACITY),
@@ -144,6 +146,10 @@ impl Supervisor {
             }
             let _ = std::fs::remove_file(&pidfile);
         }
+    }
+
+    pub fn set_envs(&mut self, envs: Vec<(String, String)>) {
+        self.envs = envs;
     }
 
     pub fn spec(&self) -> &CoreSpec {
@@ -267,6 +273,7 @@ impl Supervisor {
 
         let mut cmd = Command::new(&self.spec.binary);
         cmd.args(self.spec.run_args(&config))
+            .envs(self.envs.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::from(log_file.try_clone()?))
             .stderr(Stdio::from(log_file));

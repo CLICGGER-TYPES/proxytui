@@ -69,6 +69,8 @@ pub enum SettingsField {
     DnsRemote,
     DnsBootstrap,
     DnsBlockAaaa,
+    GeoHours,
+    GeoUpdate,
     EditConfig,
 }
 
@@ -123,7 +125,7 @@ impl SettingsCategory {
             Self::Dns => &[DnsEnabled, DnsDirect, DnsRemote, DnsBootstrap, DnsBlockAaaa],
             Self::Tun => &[Tun, TunStack, TunMtu],
             Self::Test => &[TestUrl, Concurrency],
-            Self::Advanced => &[LogLevel, EditConfig],
+            Self::Advanced => &[LogLevel, GeoHours, GeoUpdate, EditConfig],
         }
     }
 }
@@ -237,6 +239,10 @@ pub struct App {
     pub traffic_rate: (f64, f64),
     pub node_traffic: HashMap<Uuid, (u64, u64)>,
     pub share_link: String,
+    geo_dir: PathBuf,
+    geo_rx: Option<mpsc::Receiver<std::result::Result<(), String>>>,
+    geo_inflight: bool,
+    last_geo_check: Instant,
     last_traffic_sample: Option<(Instant, u64, u64)>,
     pub testing: bool,
     pub test_done: usize,
@@ -265,6 +271,7 @@ impl App {
             .unwrap_or_else(|| PathBuf::from("."))
             .join("proxytui");
         let ruleset_dir = cache_dir.join("rulesets");
+        let geo_dir = cache_dir.join("geo");
         settings.ruleset_dir = ruleset_dir.to_string_lossy().to_string();
         let mut ruleset_error = None;
         if settings.routing.cn_direct {
@@ -352,6 +359,10 @@ impl App {
             traffic_rate: (0.0, 0.0),
             node_traffic: HashMap::new(),
             share_link: String::new(),
+            geo_dir: geo_dir.clone(),
+            geo_rx: None,
+            geo_inflight: false,
+            last_geo_check: Instant::now(),
             last_traffic_sample: None,
             testing: false,
             test_done: 0,
@@ -369,6 +380,7 @@ impl App {
         app.restore_group(last_group.as_deref());
         app.rebuild_visible();
         app.init_supervisor();
+        app.maybe_update_geo(false);
 
         if let Some(pid) = adopted {
             if let Some(sup) = app.supervisor.as_mut() {
@@ -1201,6 +1213,65 @@ impl App {
         self.mode = if from_routing { Mode::Routing } else { Mode::Normal };
     }
 
+    fn geo_last_update(&self) -> u64 {
+        self.store
+            .meta_get("geo_last_update")
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    }
+
+    fn apply_geo_env(&mut self) {
+        if !pt_app::geo::has_xray_geo(&self.geo_dir) {
+            return;
+        }
+        if let Some(sup) = self.supervisor.as_mut() {
+            sup.set_envs(vec![(
+                "XRAY_LOCATION_ASSET".into(),
+                self.geo_dir.to_string_lossy().to_string(),
+            )]);
+        }
+    }
+
+    pub fn maybe_update_geo(&mut self, force: bool) {
+        if self.geo_inflight {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let due_interval = self.settings.geo_update_hours > 0
+            && now.saturating_sub(self.geo_last_update())
+                >= self.settings.geo_update_hours as u64 * 3600;
+        let missing = !pt_app::geo::has_xray_geo(&self.geo_dir);
+        if !force && !due_interval && !missing {
+            self.apply_geo_env();
+            return;
+        }
+
+        let dir = self.geo_dir.clone();
+        let data_dir = self.data_dir.clone();
+        let (tx, rx) = mpsc::channel();
+        self.geo_rx = Some(rx);
+        self.geo_inflight = true;
+        self.set_status("正在更新 Geo 文件…");
+        std::thread::spawn(move || {
+            let result = pt_app::geo::ensure_xray_geo(&dir, force).map_err(|e| format!("{e:#}"));
+            if result.is_ok() {
+                if let Ok(store) = Store::open(data_dir.join("proxytui.db")) {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let _ = store.meta_set("geo_last_update", &now.to_string());
+                }
+            }
+            let _ = tx.send(result);
+        });
+    }
+
     pub fn open_settings(&mut self) {
         self.settings_category = self.settings_category.min(SettingsCategory::ALL.len() - 1);
         self.settings_cursor = 0;
@@ -1452,6 +1523,8 @@ impl App {
                 self.settings.dns.block_aaaa = !self.settings.dns.block_aaaa;
                 self.save_settings();
             }
+            SettingsField::GeoHours => self.begin_setting_input(SettingsField::GeoHours),
+            SettingsField::GeoUpdate => self.maybe_update_geo(true),
             SettingsField::Dns => self.open_dns(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
             SettingsField::RouteMode => self.cycle_route_mode(),
@@ -1493,6 +1566,8 @@ impl App {
                 self.settings.dns.block_aaaa = !self.settings.dns.block_aaaa;
                 self.save_settings();
             }
+            SettingsField::GeoHours => self.begin_setting_input(SettingsField::GeoHours),
+            SettingsField::GeoUpdate => self.maybe_update_geo(true),
             SettingsField::Dns => self.open_dns(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
             SettingsField::RouteMode => self.cycle_route_mode(),
@@ -1535,6 +1610,7 @@ impl App {
             SettingsField::DnsDirect => self.settings.dns.direct.clone(),
             SettingsField::DnsRemote => self.settings.dns.remote.clone(),
             SettingsField::DnsBootstrap => self.settings.dns.bootstrap.clone(),
+            SettingsField::GeoHours => self.settings.geo_update_hours.to_string(),
             _ => String::new(),
         };
         self.input_kind = InputKind::SettingValue;
@@ -1618,6 +1694,14 @@ impl App {
                 self.save_settings();
                 self.set_status("Bootstrap DNS 已更新");
             }
+            SettingsField::GeoHours => match text.trim().parse::<u32>() {
+                Ok(h) => {
+                    self.settings.geo_update_hours = h.min(24 * 30);
+                    self.save_settings();
+                    self.set_status(format!("Geo 自动更新间隔: {} 小时", self.settings.geo_update_hours));
+                }
+                Err(_) => self.set_error("Geo 更新间隔必须是小时数"),
+            },
             SettingsField::TestUrl => {
                 if text.is_empty() {
                     self.set_error("测速 URL 不能为空");
@@ -2388,6 +2472,32 @@ impl App {
             && self.last_conn_refresh.elapsed() >= Duration::from_secs(1)
         {
             self.refresh_connections();
+        }
+
+        if let Some(rx) = self.geo_rx.take() {
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.geo_inflight = false;
+                    self.apply_geo_env();
+                    self.set_status("Geo 文件已更新");
+                }
+                Ok(Err(e)) => {
+                    self.geo_inflight = false;
+                    self.set_error(format!("Geo 更新失败: {e}"));
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.geo_rx = Some(rx);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.geo_inflight = false;
+                }
+            }
+        }
+        if self.last_geo_check.elapsed() >= Duration::from_secs(60) {
+            self.last_geo_check = Instant::now();
+            if self.settings.geo_update_hours > 0 {
+                self.maybe_update_geo(false);
+            }
         }
 
         while let Ok(ev) = self.auto_rx.try_recv() {
