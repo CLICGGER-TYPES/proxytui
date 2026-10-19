@@ -94,6 +94,7 @@ pub struct App {
     pub search: String,
     pub status: String,
     pub status_error: bool,
+    pub core_version: String,
     pub latency: HashMap<Uuid, Option<u32>>,
 
     pub running: bool,
@@ -153,6 +154,7 @@ impl App {
             search: String::new(),
             status: "就绪".into(),
             status_error: false,
+            core_version: String::new(),
             latency: HashMap::new(),
             running: false,
             active_node: None,
@@ -187,11 +189,8 @@ impl App {
         Supervisor::cleanup_stale(&run_dir);
         match CoreSpec::detect(self.settings.core) {
             Ok(spec) => {
-                self.status = format!(
-                    "core: {} {}",
-                    spec.binary.display(),
-                    spec.version().unwrap_or_default()
-                );
+                self.core_version = short_version(&spec.version().unwrap_or_default());
+                self.status = "就绪".into();
                 self.supervisor = Some(Supervisor::new(spec, run_dir));
             }
             Err(e) => {
@@ -990,6 +989,16 @@ impl App {
             },
         }
     }
+}
+
+fn short_version(raw: &str) -> String {
+    raw.split_whitespace()
+        .find(|t| {
+            let t = t.trim_start_matches('v');
+            t.contains('.') && t.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+        })
+        .unwrap_or("")
+        .to_string()
 }
 
 fn update_subscription_worker(

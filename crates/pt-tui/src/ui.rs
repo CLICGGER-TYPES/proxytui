@@ -2,29 +2,39 @@ use crate::app::{App, Focus, GroupOp, InputKind, Mode};
 use ratatui::prelude::*;
 use ratatui::widgets::*;
 
+// Tokyo Night 风格配色
+const BG: Color = Color::Rgb(0x16, 0x16, 0x1e);
+const SURFACE2: Color = Color::Rgb(0x29, 0x2e, 0x42);
+const BORDER: Color = Color::Rgb(0x2f, 0x35, 0x4a);
+const TEXT: Color = Color::Rgb(0xc0, 0xca, 0xf5);
+const MUTED: Color = Color::Rgb(0x56, 0x5f, 0x89);
 const ACCENT: Color = Color::Rgb(0x7a, 0xa2, 0xf7);
-const SEL_BG: Color = Color::Rgb(0x2d, 0x35, 0x4a);
-const DIM: Color = Color::Rgb(0x7f, 0x84, 0x8c);
-const OK: Color = Color::Rgb(0x9e, 0xce, 0x6a);
-const ERR: Color = Color::Rgb(0xf7, 0x76, 0x8e);
-const WARN: Color = Color::Rgb(0xe0, 0xaf, 0x68);
+const PURPLE: Color = Color::Rgb(0xbb, 0x9a, 0xf7);
+const CYAN: Color = Color::Rgb(0x7d, 0xcf, 0xff);
+const GREEN: Color = Color::Rgb(0x9e, 0xce, 0x6a);
+const YELLOW: Color = Color::Rgb(0xe0, 0xaf, 0x68);
+const RED: Color = Color::Rgb(0xf7, 0x76, 0x8e);
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     let chunks = Layout::vertical([
         Constraint::Length(1),
+        Constraint::Length(if app.testing { 1 } else { 0 }),
         Constraint::Min(8),
-        Constraint::Length(if app.show_logs { 8 } else { 0 }),
+        Constraint::Length(if app.show_logs { 6 } else { 0 }),
         Constraint::Length(1),
     ])
     .split(area);
 
     draw_header(frame, app, chunks[0]);
-    draw_main(frame, app, chunks[1]);
-    if app.show_logs {
-        draw_logs(frame, app, chunks[2]);
+    if app.testing {
+        draw_progress(frame, app, chunks[1]);
     }
-    draw_footer(frame, app, chunks[3]);
+    draw_main(frame, app, chunks[2]);
+    if app.show_logs {
+        draw_logs(frame, app, chunks[3]);
+    }
+    draw_footer(frame, app, chunks[4]);
 
     match app.mode {
         Mode::Input => draw_input(frame, app),
@@ -35,57 +45,103 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 }
 
+// ---------------------------------------------------------------- header
+
 fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
-    let state = if app.running {
-        Span::styled("● 运行中", Style::default().fg(OK).add_modifier(Modifier::BOLD))
-    } else {
-        Span::styled("○ 已停止", Style::default().fg(DIM))
-    };
+    let state_dot = if app.running { "●" } else { "○" };
+    let state_color = if app.running { GREEN } else { MUTED };
     let active = app
         .active_node
         .and_then(|id| app.nodes.iter().find(|n| n.id == id))
         .map(|n| n.name.clone())
-        .unwrap_or_else(|| "-".into());
+        .unwrap_or_else(|| "未连接".into());
+
     let mut spans = vec![
-        state,
-        Span::raw("  "),
-        Span::styled(active, Style::default().fg(ACCENT)),
-        Span::raw("  "),
         Span::styled(
-            format!("{}:{}", "127.0.0.1", app.settings.mixed_port),
-            Style::default().fg(DIM),
+            " PROXYTUI ",
+            Style::default()
+                .fg(Color::Rgb(0x1a, 0x1b, 0x26))
+                .bg(ACCENT)
+                .add_modifier(Modifier::BOLD),
         ),
+        Span::raw(" "),
+        Span::styled(
+            format!("{state_dot} {}", if app.running { "运行中" } else { "已停止" }),
+            Style::default().fg(state_color),
+        ),
+        Span::raw("  "),
+        Span::styled("core ", Style::default().fg(MUTED)),
+        Span::styled(
+            format!(
+                "{} {}",
+                app.settings.core.binary(),
+                app.core_version
+            ),
+            Style::default().fg(TEXT),
+        ),
+        Span::raw("  "),
+        Span::styled("节点 ", Style::default().fg(MUTED)),
+        Span::styled(active, Style::default().fg(ACCENT)),
     ];
+
     if let Some(t) = app.traffic {
         spans.push(Span::raw("  "));
         spans.push(Span::styled(
-            format!(
-                "↑{} ↓{} · {} 连接",
-                fmt_bytes(t.upload),
-                fmt_bytes(t.download),
-                t.connections
-            ),
-            Style::default().fg(OK),
+            format!("↑{}  ↓{}", fmt_bytes(t.upload), fmt_bytes(t.download)),
+            Style::default().fg(GREEN),
         ));
+        if t.connections > 0 {
+            spans.push(Span::styled(
+                format!("  {} conn", t.connections),
+                Style::default().fg(MUTED),
+            ));
+        }
     }
+
+    // 状态放最右侧
+    let status = if app.status.is_empty() { "就绪" } else { &app.status };
     spans.push(Span::raw("  "));
     spans.push(Span::styled(
-        &app.status,
+        status.to_string(),
         if app.status_error {
-            Style::default().fg(ERR)
+            Style::default().fg(RED)
         } else {
-            Style::default().fg(DIM)
+            Style::default().fg(MUTED)
         },
     ));
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(BG)),
+        area,
+    );
 }
+
+fn draw_progress(frame: &mut Frame, app: &App, area: Rect) {
+    let ratio = if app.test_total == 0 {
+        0.0
+    } else {
+        app.test_done as f64 / app.test_total as f64
+    };
+    let gauge = LineGauge::default()
+        .ratio(ratio)
+        .filled_style(Style::default().fg(ACCENT))
+        .unfilled_style(Style::default().fg(SURFACE2))
+        .label(Span::styled(
+            format!("测速 {}/{}", app.test_done, app.test_total),
+            Style::default().fg(MUTED),
+        ));
+    frame.render_widget(gauge, area);
+}
+
+// ------------------------------------------------------------------ main
 
 fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
     let cols = Layout::horizontal([
-        Constraint::Percentage(22),
-        Constraint::Percentage(43),
-        Constraint::Percentage(35),
+        Constraint::Percentage(24),
+        Constraint::Percentage(46),
+        Constraint::Percentage(30),
     ])
+    .spacing(1)
     .split(area);
     draw_groups(frame, app, cols[0]);
     draw_nodes(frame, app, cols[1]);
@@ -97,17 +153,36 @@ fn draw_groups(frame: &mut Frame, app: &App, area: Rect) {
         .groups
         .iter()
         .map(|g| {
-            let mark = if g.filter == app.group_filter { "● " } else { "  " };
-            Line::from(format!("{mark}{} ({})", g.label, g.count))
+            let active = g.filter == app.group_filter;
+            let marker = if active { "▸" } else { " " };
+            let name_style = if active {
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(TEXT)
+            };
+            Line::from(vec![
+                Span::styled(
+                    format!("{marker} "),
+                    Style::default().fg(if active { ACCENT } else { MUTED }),
+                ),
+                Span::styled(g.label.clone(), name_style),
+                Span::styled(format!("  {}", g.count), Style::default().fg(MUTED)),
+            ])
         })
         .collect();
 
-    let blocked = Block::bordered()
-        .title(" 分组 ")
-        .border_style(border_style(app.focus == Focus::Groups));
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border_style(app.focus == Focus::Groups))
+        .title(Line::from(Span::styled(
+            " 分组 ",
+            Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+        )))
+        .padding(Padding::horizontal(1));
+
     let list = List::new(items)
-        .block(blocked)
-        .highlight_style(Style::default().bg(SEL_BG).add_modifier(Modifier::BOLD));
+        .block(block)
+        .highlight_style(Style::default().bg(SURFACE2).fg(Color::White));
     let mut state = ListState::default().with_selected(Some(app.group_cursor));
     frame.render_stateful_widget(list, area, &mut state);
 }
@@ -118,57 +193,81 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .filter_map(|i| app.nodes.get(*i))
         .map(|n| {
-            let lat = app
-                .latency
-                .get(&n.id)
-                .and_then(|x| *x)
-                .map(|ms| format!("{ms}ms"))
-                .unwrap_or_else(|| "-".into());
-            let marker = if n.info {
-                "ℹ"
-            } else if app.active_node == Some(n.id) {
-                "●"
-            } else {
-                " "
+            let (lat, lat_style) = match app.latency.get(&n.id).and_then(|x| *x) {
+                Some(ms) => {
+                    let style = if ms < 150 {
+                        Style::default().fg(GREEN)
+                    } else if ms < 400 {
+                        Style::default().fg(YELLOW)
+                    } else {
+                        Style::default().fg(RED)
+                    };
+                    (format!("{ms} ms"), style)
+                }
+                None => ("--".to_string(), Style::default().fg(MUTED)),
             };
+
+            let (marker, marker_style) = if n.info {
+                ("○", Style::default().fg(MUTED))
+            } else if app.active_node == Some(n.id) {
+                ("●", Style::default().fg(GREEN))
+            } else {
+                (" ", Style::default())
+            };
+
+            let name_style = if n.info {
+                Style::default().fg(MUTED)
+            } else {
+                Style::default().fg(TEXT)
+            };
+
             let row = Row::new(vec![
-                Cell::from(marker),
-                Cell::from(n.name.clone()),
-                Cell::from(n.protocol.scheme()),
-                Cell::from(lat),
+                Cell::from(Span::styled(marker, marker_style)),
+                Cell::from(Span::styled(n.name.clone(), name_style)),
+                Cell::from(Span::styled(
+                    n.protocol.scheme().to_uppercase(),
+                    Style::default().fg(protocol_color(n.protocol)),
+                )),
+                Cell::from(Span::styled(lat, lat_style)),
             ]);
             if n.info {
-                row.style(Style::default().fg(DIM))
+                row.style(Style::default().fg(MUTED))
             } else {
                 row
             }
         })
         .collect();
 
+    let header = Row::new(vec!["", "名称", "协议", "延迟"])
+        .style(Style::default().fg(MUTED).add_modifier(Modifier::BOLD));
+
     let table = Table::new(
         rows,
         [
             Constraint::Length(1),
-            Constraint::Min(8),
+            Constraint::Min(10),
+            Constraint::Length(9),
             Constraint::Length(8),
-            Constraint::Length(7),
         ],
     )
-    .header(
-        Row::new(vec!["", "名称", "协议", "延迟"])
-            .style(Style::default().fg(DIM).add_modifier(Modifier::BOLD)),
-    )
+    .header(header)
+    .column_spacing(1)
     .block(
         Block::bordered()
-            .title(format!(
-                " {} [{}] ",
-                app.current_group_label(),
-                app.visible.len()
-            ))
-            .border_style(border_style(app.focus == Focus::Nodes)),
+            .border_type(BorderType::Rounded)
+            .border_style(border_style(app.focus == Focus::Nodes))
+            .title(Line::from(vec![
+                Span::styled(" 节点 ", Style::default().fg(MUTED).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    format!("{} ", app.current_group_label()),
+                    Style::default().fg(ACCENT),
+                ),
+                Span::styled(format!("({}) ", app.visible.len()), Style::default().fg(MUTED)),
+            ]))
+            .padding(Padding::horizontal(1)),
     )
-    .row_highlight_style(Style::default().bg(SEL_BG).add_modifier(Modifier::BOLD))
-    .highlight_symbol("› ");
+    .row_highlight_style(Style::default().bg(SURFACE2).add_modifier(Modifier::BOLD))
+    .highlight_symbol("");
 
     let mut state = TableState::default().with_selected(Some(app.selected));
     frame.render_stateful_widget(table, area, &mut state);
@@ -176,121 +275,212 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
     let block = Block::bordered()
-        .title(" 详情 ")
-        .border_style(Style::default().fg(DIM));
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(BORDER))
+        .title(Line::from(Span::styled(
+            " 详情 ",
+            Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+        )))
+        .padding(Padding::new(1, 1, 0, 0));
+
     let Some(n) = app.selected_node() else {
         frame.render_widget(
-            Paragraph::new("没有节点\n按 i 导入链接或订阅").block(block).style(Style::default().fg(DIM)),
+            Paragraph::new(vec![
+                Line::from(""),
+                Line::from(Span::styled("没有节点", Style::default().fg(MUTED))),
+                Line::from(Span::styled("按 i 导入链接或订阅", Style::default().fg(BORDER))),
+            ])
+            .block(block),
             area,
         );
         return;
     };
 
     let mut lines = vec![
+        Line::from(""),
+        Line::from(Span::styled(
+            n.name.clone(),
+            Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+        )),
         Line::from(vec![
-            Span::styled("名称 ", Style::default().fg(DIM)),
-            Span::styled(&n.name, Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(n.protocol.scheme().to_uppercase(), Style::default().fg(protocol_color(n.protocol))),
+            Span::styled("  ", Style::default()),
+            Span::styled(n.authority(), Style::default().fg(MUTED)),
         ]),
-        Line::from(vec![
-            Span::styled("协议 ", Style::default().fg(DIM)),
-            Span::raw(n.protocol.scheme().to_string()),
-        ]),
-        Line::from(vec![
-            Span::styled("地址 ", Style::default().fg(DIM)),
-            Span::raw(n.authority()),
-        ]),
+        Line::from(Span::styled(
+            "────────────────────────",
+            Style::default().fg(SURFACE2),
+        )),
     ];
-    if n.transport.kind != pt_core::TransportKind::Tcp {
-        lines.push(Line::from(vec![
-            Span::styled("传输 ", Style::default().fg(DIM)),
-            Span::raw(format!("{:?}", n.transport.kind).to_lowercase()),
-        ]));
-    }
-    if n.tls.enabled {
-        let mut tls = "TLS".to_string();
-        if let Some(sni) = &n.tls.sni {
-            tls.push_str(&format!(" sni={sni}"));
-        }
-        if n.tls.reality.is_some() {
-            tls.push_str(" reality");
-        }
-        lines.push(Line::from(vec![
-            Span::styled("安全 ", Style::default().fg(DIM)),
-            Span::styled(tls, Style::default().fg(WARN)),
-        ]));
-    }
+
     if n.info {
         lines.push(Line::from(Span::styled(
-            "订阅信息条目，不可连接",
-            Style::default().fg(WARN),
+            "订阅信息条目 · 不可连接",
+            Style::default().fg(YELLOW),
         )));
     }
+
+    let mut kv = |k: &str, v: String| {
+        lines.push(Line::from(vec![
+            Span::styled(pad_label(k, 8), Style::default().fg(MUTED)),
+            Span::styled(v, Style::default().fg(TEXT)),
+        ]));
+    };
+
+    kv("传输", format!("{:?}", n.transport.kind).to_lowercase());
+    if n.tls.enabled {
+        let mut t = "TLS".to_string();
+        if let Some(sni) = &n.tls.sni {
+            t.push_str(&format!(" · {sni}"));
+        }
+        if n.tls.reality.is_some() {
+            t.push_str(" · reality");
+        }
+        kv("安全", t);
+    }
     if let Some(flow) = &n.flow {
-        lines.push(Line::from(vec![
-            Span::styled("flow ", Style::default().fg(DIM)),
-            Span::raw(flow.clone()),
-        ]));
+        kv("flow", flow.clone());
     }
-    if let Some(lat) = app.latency.get(&n.id).and_then(|x| *x) {
-        lines.push(Line::from(vec![
-            Span::styled("延迟 ", Style::default().fg(DIM)),
-            Span::styled(format!("{lat} ms"), Style::default().fg(OK)),
-        ]));
+    match n.transport.kind {
+        pt_core::TransportKind::Ws => {
+            if let Some(path) = &n.transport.path {
+                kv("path", path.clone());
+            }
+            if let Some(host) = &n.transport.host {
+                kv("host", host.clone());
+            }
+        }
+        pt_core::TransportKind::Grpc => {
+            if let Some(svc) = &n.transport.service_name {
+                kv("service", svc.clone());
+            }
+        }
+        _ => {}
     }
+    if let Some(fp) = &n.tls.fingerprint {
+        kv("指纹", fp.clone());
+    }
+    if let Some(ms) = app.latency.get(&n.id).and_then(|x| *x) {
+        kv("延迟", format!("{ms} ms"));
+    }
+    if let Some(sub) = subscription_of(app, n) {
+        kv("来源", sub);
+    }
+
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "Enter 连接  t 测速  d 删除",
-        Style::default().fg(DIM),
+        "Enter 连接   t 测速   e 编辑",
+        Style::default().fg(BORDER),
     )));
 
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
+fn subscription_of(app: &App, n: &pt_core::Node) -> Option<String> {
+    if let pt_core::NodeSource::Subscription { sub_id, .. } = &n.source {
+        app.subscriptions
+            .iter()
+            .find(|s| s.id == *sub_id)
+            .map(|s| s.name.clone())
+    } else {
+        Some("本地".to_string())
+    }
+}
+
 fn draw_logs(frame: &mut Frame, app: &App, area: Rect) {
     let logs = app.logs();
     let take = area.height.saturating_sub(2) as usize;
+    if logs.is_empty() {
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(SURFACE2))
+            .title(Line::from(Span::styled(
+                " 日志 ",
+                Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+            )))
+            .padding(Padding::horizontal(1));
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "等待 core 日志…",
+                Style::default().fg(BORDER),
+            )))
+            .block(block),
+            area,
+        );
+        return;
+    }
     let lines: Vec<Line> = logs
         .iter()
         .rev()
         .take(take)
         .rev()
         .map(|l| {
-            let style = if l.contains("[err]") || l.contains("ERROR") {
-                Style::default().fg(ERR)
+            let (color, text) = if l.contains("ERROR") || l.contains("FATAL") {
+                (RED, l.clone())
             } else if l.contains("WARN") {
-                Style::default().fg(WARN)
+                (YELLOW, l.clone())
+            } else if l.contains("INFO") {
+                (MUTED, l.clone())
             } else {
-                Style::default().fg(DIM)
+                (BORDER, l.clone())
             };
-            Line::from(Span::styled(l.clone(), style))
+            Line::from(Span::styled(text, Style::default().fg(color)))
         })
         .collect();
+
     let block = Block::bordered()
-        .title(" 日志 (L 隐藏) ")
-        .border_style(Style::default().fg(DIM));
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(SURFACE2))
+        .title(Line::from(vec![
+            Span::styled(" 日志 ", Style::default().fg(MUTED).add_modifier(Modifier::BOLD)),
+            Span::styled("L 隐藏", Style::default().fg(BORDER)),
+        ]))
+        .padding(Padding::horizontal(1));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
-    let hint = match app.mode {
-        Mode::Input => "Enter 确认  Esc 取消",
-        Mode::Help => "任意键关闭帮助",
-        _ => "j/k 移动  Enter 连接  t 测速  T 全部测速  i 导入  e 编辑  n 新组  r 改名  , 设置  / 搜索  ? 帮助  q 退出",
+    let hints: &[(&str, &str)] = match app.mode {
+        Mode::Input => &[("Enter", "确认"), ("Esc", "取消")],
+        Mode::Help => &[("任意键", "关闭")],
+        _ => &[
+            ("j/k", "移动"),
+            ("Enter", "连接"),
+            ("t/T", "测速"),
+            ("e", "编辑"),
+            ("n/r", "新组/改名"),
+            ("a/x", "加/移"),
+            ("i", "导入"),
+            (",", "设置"),
+            ("?", "帮助"),
+            ("q", "退出"),
+        ],
     };
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(hint, Style::default().fg(DIM)))),
-        area,
-    );
+
+    let mut spans = Vec::new();
+    for (key, label) in hints {
+        spans.push(Span::styled(
+            format!(" {key} "),
+            Style::default().fg(BG).bg(SURFACE2).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            format!(" {label} "),
+            Style::default().fg(MUTED),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+// ---------------------------------------------------------------- dialogs
+
 fn draw_input(frame: &mut Frame, app: &App) {
-    let area = centered_rect(70, 3, frame.area());
+    let area = centered(70, 3, frame.area());
     let (title, placeholder) = match app.input_kind {
         InputKind::Import => (
             " 导入链接 / 订阅 URL ",
-            "粘贴 vless:// / vmess:// / ss:// / trojan:// 或 https:// 订阅",
+            "vless:// / vmess:// / ss:// / trojan:// 或 https:// 订阅",
         ),
-        InputKind::Search => (" 搜索 ", "输入节点名称或服务器关键字"),
+        InputKind::Search => (" 搜索 ", "节点名称或服务器关键字"),
         InputKind::GroupName => (
             if app.group_op == Some(GroupOp::Create) {
                 " 新建分组 "
@@ -300,128 +490,196 @@ fn draw_input(frame: &mut Frame, app: &App) {
             "输入分组名称",
         ),
     };
-    let value = if app.input.is_empty() {
-        Span::styled(placeholder, Style::default().fg(DIM))
-    } else {
-        Span::raw(app.input.clone())
-    };
-    frame.render_widget(Clear, area);
-    frame.render_widget(
-        Paragraph::new(Line::from(value))
-            .block(Block::bordered().title(title).border_style(Style::default().fg(ACCENT))),
-        area,
-    );
-}
 
-fn draw_help(frame: &mut Frame, area: Rect) {
-    let area = centered_rect(60, 18, area);
-    let text = vec![
-        Line::from(Span::styled("快捷键", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))),
-        Line::from(""),
-        Line::from("j / k / ↑ ↓   移动"),
-        Line::from("gg / G        顶部 / 底部"),
-        Line::from("Enter         连接选中节点"),
-        Line::from("e             编辑节点配置（$EDITOR）"),
-        Line::from("s             断开"),
-        Line::from("i             导入链接或订阅"),
-        Line::from("/             搜索"),
-        Line::from("t             真实测速选中节点"),
-        Line::from("T             真实测速当前分组全部"),
-        Line::from("u             更新当前订阅"),
-        Line::from("d             删除选中节点"),
-        Line::from("n / r         新建分组 / 重命名当前分组"),
-        Line::from("a / x         加入 / 移出当前手动分组"),
-        Line::from("Tab           切换焦点"),
-        Line::from(",             设置（core / TUN / 配置文件）"),
-        Line::from("L             显示/隐藏日志"),
-        Line::from("q             退出"),
-    ];
+    let line = if app.input.is_empty() {
+        Line::from(Span::styled(placeholder, Style::default().fg(MUTED)))
+    } else {
+        Line::from(vec![
+            Span::styled(app.input.clone(), Style::default().fg(TEXT)),
+            Span::styled("▏", Style::default().fg(ACCENT)),
+        ])
+    };
+
     frame.render_widget(Clear, area);
     frame.render_widget(
-        Paragraph::new(text).block(
+        Paragraph::new(line).block(
             Block::bordered()
-                .title(" 帮助 ")
-                .border_style(Style::default().fg(ACCENT)),
+                .border_type(BorderType::Rounded)
+                .title(Span::styled(title, Style::default().fg(ACCENT)))
+                .border_style(Style::default().fg(ACCENT))
+                .padding(Padding::horizontal(1)),
         ),
         area,
     );
 }
 
 fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
-    let area = centered_rect(50, 7, area);
+    let area = centered(50, 7, area);
     let name = app
         .pending_delete
         .and_then(|id| app.nodes.iter().find(|n| n.id == id))
         .map(|n| n.name.clone())
         .unwrap_or_default();
+
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(""),
             Line::from(vec![
-                Span::raw("确认删除 "),
-                Span::styled(name, Style::default().fg(ERR).add_modifier(Modifier::BOLD)),
-                Span::raw(" ?"),
+                Span::styled("确认删除  ", Style::default().fg(MUTED)),
+                Span::styled(name, Style::default().fg(RED).add_modifier(Modifier::BOLD)),
             ]),
             Line::from(""),
-            Line::from(Span::styled("y 删除    n / Esc 取消", Style::default().fg(DIM))),
+            Line::from(vec![
+                Span::styled(" y ", Style::default().fg(BG).bg(RED)),
+                Span::styled(" 删除    ", Style::default().fg(MUTED)),
+                Span::styled(" n ", Style::default().fg(BG).bg(SURFACE2)),
+                Span::styled(" 取消", Style::default().fg(MUTED)),
+            ]),
         ])
         .block(
             Block::bordered()
-                .title(" 确认 ")
-                .border_style(Style::default().fg(ERR)),
+                .border_type(BorderType::Rounded)
+                .title(Span::styled(" 确认 ", Style::default().fg(RED)))
+                .border_style(Style::default().fg(RED))
+                .padding(Padding::horizontal(1)),
         ),
         area,
     );
 }
 
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
-    let area = centered_rect(50, 9, area);
+    let area = centered(64, 11, area);
     let text = vec![
         Line::from(""),
         Line::from(vec![
-            Span::styled("core   ", Style::default().fg(DIM)),
-            Span::styled(app.settings.core.binary(), Style::default().fg(ACCENT)),
-            Span::styled("   (c 切换)", Style::default().fg(DIM)),
+            Span::styled("CORE     ", Style::default().fg(MUTED)),
+            Span::styled(
+                app.settings.core.binary(),
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("   c 切换", Style::default().fg(BORDER)),
         ]),
         Line::from(vec![
-            Span::styled("TUN    ", Style::default().fg(DIM)),
+            Span::styled("TUN      ", Style::default().fg(MUTED)),
             Span::styled(
                 if app.settings.tun.enabled { "开启" } else { "关闭" },
-                Style::default().fg(if app.settings.tun.enabled { OK } else { DIM }),
+                Style::default().fg(if app.settings.tun.enabled { GREEN } else { MUTED }),
             ),
-            Span::styled("   (t 切换)", Style::default().fg(DIM)),
+            Span::styled("   t 切换", Style::default().fg(BORDER)),
         ]),
         Line::from(vec![
-            Span::styled("端口   ", Style::default().fg(DIM)),
-            Span::raw(app.settings.mixed_port.to_string()),
+            Span::styled("端口     ", Style::default().fg(MUTED)),
             Span::styled(
-                format!("   API {}", app.settings.api_port),
-                Style::default().fg(DIM),
+                format!("{}  /  API {}", app.settings.mixed_port, app.settings.api_port),
+                Style::default().fg(TEXT),
             ),
         ]),
         Line::from(vec![
-            Span::styled("测速   ", Style::default().fg(DIM)),
-            Span::raw(format!(
-                "{}  并发 {}",
-                app.settings.test_url, app.settings.test_concurrency
-            )),
+            Span::styled("测速     ", Style::default().fg(MUTED)),
+            Span::styled(
+                format!(
+                    "{}  并发 {}",
+                    app.settings.test_url, app.settings.test_concurrency
+                ),
+                Style::default().fg(TEXT),
+            ),
         ]),
         Line::from(""),
         Line::from(Span::styled(
-            "e 编辑配置文件   Esc 关闭",
-            Style::default().fg(DIM),
+            "e 编辑完整配置   Esc 关闭",
+            Style::default().fg(BORDER),
         )),
     ];
+
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(text).block(
             Block::bordered()
-                .title(" 设置 ")
-                .border_style(Style::default().fg(ACCENT)),
+                .border_type(BorderType::Rounded)
+                .title(Span::styled(" 设置 ", Style::default().fg(ACCENT)))
+                .border_style(Style::default().fg(ACCENT))
+                .padding(Padding::horizontal(1)),
         ),
         area,
     );
+}
+
+fn draw_help(frame: &mut Frame, area: Rect) {
+    let area = centered(58, 21, area);
+    let key = |k: &'static str, d: &'static str| {
+        Line::from(vec![
+            Span::styled(format!(" {k:<10}"), Style::default().fg(ACCENT)),
+            Span::styled(d, Style::default().fg(TEXT)),
+        ])
+    };
+    let text = vec![
+        Line::from(""),
+        Line::from(Span::styled(
+            "键盘操作",
+            Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        key("j / k", "上下移动"),
+        key("g / G", "顶部 / 底部"),
+        key("Tab", "切换分组 / 节点"),
+        key("Enter", "连接选中节点"),
+        key("s", "断开"),
+        key("t / T", "测速选中 / 全部分组"),
+        key("i", "导入链接或订阅"),
+        key("/", "搜索"),
+        key("e", "编辑节点配置"),
+        key("n / r", "新建分组 / 重命名"),
+        key("a / x", "加入 / 移出手动分组"),
+        key("u", "更新订阅"),
+        key("d", "删除节点"),
+        key(",", "设置"),
+        key("L", "显示 / 隐藏日志"),
+        key("q", "退出"),
+    ];
+
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(text).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title(Span::styled(" 帮助 ", Style::default().fg(ACCENT)))
+                .border_style(Style::default().fg(ACCENT))
+                .padding(Padding::horizontal(1)),
+        ),
+        area,
+    );
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn border_style(focused: bool) -> Style {
+    if focused {
+        Style::default().fg(ACCENT)
+    } else {
+        Style::default().fg(BORDER)
+    }
+}
+
+fn protocol_color(p: pt_core::Protocol) -> Color {
+    use pt_core::Protocol::*;
+    match p {
+        Vless => PURPLE,
+        Vmess => ACCENT,
+        Trojan => RED,
+        Shadowsocks | ShadowsocksR => CYAN,
+        Hysteria2 => YELLOW,
+        Tuic => GREEN,
+        _ => MUTED,
+    }
+}
+
+fn pad_label(s: &str, width: usize) -> String {
+    let w: usize = s
+        .chars()
+        .map(|c| if (c as u32) > 0x2e80 { 2 } else { 1 })
+        .sum();
+    format!("{s}{}", " ".repeat(width.saturating_sub(w)))
 }
 
 fn fmt_bytes(n: u64) -> String {
@@ -439,15 +697,7 @@ fn fmt_bytes(n: u64) -> String {
     }
 }
 
-fn border_style(focused: bool) -> Style {
-    if focused {
-        Style::default().fg(ACCENT)
-    } else {
-        Style::default().fg(DIM)
-    }
-}
-
-fn centered_rect(percent_x: u16, height: u16, area: Rect) -> Rect {
+fn centered(percent_x: u16, height: u16, area: Rect) -> Rect {
     let vertical = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(height),
