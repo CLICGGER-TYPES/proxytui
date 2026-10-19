@@ -128,13 +128,24 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
                 .and_then(|x| *x)
                 .map(|ms| format!("{ms}ms"))
                 .unwrap_or_else(|| "-".into());
-            let marker = if app.active_node == Some(n.id) { "●" } else { " " };
-            Row::new(vec![
+            let marker = if n.info {
+                "ℹ"
+            } else if app.active_node == Some(n.id) {
+                "●"
+            } else {
+                " "
+            };
+            let row = Row::new(vec![
                 Cell::from(marker),
                 Cell::from(n.name.clone()),
                 Cell::from(n.protocol.scheme()),
                 Cell::from(lat),
-            ])
+            ]);
+            if n.info {
+                row.style(Style::default().fg(DIM))
+            } else {
+                row
+            }
         })
         .collect();
 
@@ -207,6 +218,12 @@ fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled("安全 ", Style::default().fg(DIM)),
             Span::styled(tls, Style::default().fg(WARN)),
         ]));
+    }
+    if n.info {
+        lines.push(Line::from(Span::styled(
+            "订阅信息条目，不可连接",
+            Style::default().fg(WARN),
+        )));
     }
     if let Some(flow) = &n.flow {
         lines.push(Line::from(vec![

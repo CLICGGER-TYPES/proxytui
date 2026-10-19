@@ -188,6 +188,10 @@ pub struct Node {
 
     #[serde(default = "default_true")]
     pub enabled: bool,
+
+    /// 订阅里的信息占位条目（剩余流量、套餐到期、导航页等），保留展示但不可连接
+    #[serde(default)]
+    pub info: bool,
 }
 
 fn default_true() -> bool {
@@ -215,6 +219,7 @@ impl Node {
             source: NodeSource::Local,
             overrides: BTreeSet::new(),
             enabled: true,
+            info: false,
         }
     }
 

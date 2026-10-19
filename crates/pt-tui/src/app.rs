@@ -242,6 +242,10 @@ impl App {
             self.set_error("没有选中节点");
             return;
         };
+        if node.info {
+            self.set_error("这是订阅信息条目，不能连接");
+            return;
+        }
         if node.protocol == Protocol::ShadowsocksR && self.settings.core == CoreKind::SingBox {
             self.set_error("sing-box 不支持 SSR，请切换到 mihomo core");
             return;
@@ -461,6 +465,10 @@ impl App {
         let Some(node) = self.selected_node().cloned() else {
             return;
         };
+        if node.info {
+            self.set_error("订阅信息条目不参与测速");
+            return;
+        }
         let result = pt_app::tester::real_test(&node, &self.settings, self.settings.core);
         match result {
             Ok(ms) => {
@@ -546,7 +554,9 @@ impl App {
         let nodes: Vec<Node> = self
             .visible
             .iter()
-            .filter_map(|i| self.nodes.get(*i).cloned())
+            .filter_map(|i| self.nodes.get(*i))
+            .filter(|n| !n.info)
+            .cloned()
             .collect();
         let total = nodes.len();
         for n in nodes {

@@ -142,11 +142,12 @@ fn list() -> Result<()> {
     }
     for n in nodes {
         println!(
-            "{:<28} {:<10} {}:{}",
+            "{:<28} {:<10} {}:{}{}",
             truncate(&n.name, 28),
             n.protocol.scheme(),
             n.server,
-            n.port
+            n.port,
+            if n.info { "  [info]" } else { "" }
         );
     }
     Ok(())

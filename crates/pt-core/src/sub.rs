@@ -31,7 +31,7 @@ pub fn parse_subscription(content: &str) -> Result<ParsedSubscription> {
     if text.starts_with('{') {
         if let Ok(mut sub) = parse_singbox_json(text) {
             sub.format = Some(SubFormat::SingBoxJson);
-            strip_info_nodes(&mut sub);
+            mark_info_nodes(&mut sub);
             if !sub.nodes.is_empty() {
                 return Ok(sub);
             }
@@ -41,7 +41,7 @@ pub fn parse_subscription(content: &str) -> Result<ParsedSubscription> {
     if text.contains("proxies:") || text.contains("proxy-groups:") {
         if let Ok(mut sub) = parse_clash_yaml(text) {
             sub.format = Some(SubFormat::ClashYaml);
-            strip_info_nodes(&mut sub);
+            mark_info_nodes(&mut sub);
             if !sub.nodes.is_empty() {
                 return Ok(sub);
             }
@@ -57,7 +57,7 @@ pub fn parse_subscription(content: &str) -> Result<ParsedSubscription> {
                     ..Default::default()
                 };
                 collect(&mut sub, report);
-                strip_info_nodes(&mut sub);
+                mark_info_nodes(&mut sub);
                 return Ok(sub);
             }
         }
@@ -70,7 +70,7 @@ pub fn parse_subscription(content: &str) -> Result<ParsedSubscription> {
             ..Default::default()
         };
         collect(&mut sub, report);
-        strip_info_nodes(&mut sub);
+        mark_info_nodes(&mut sub);
         return Ok(sub);
     }
 
@@ -79,7 +79,8 @@ pub fn parse_subscription(content: &str) -> Result<ParsedSubscription> {
     ))
 }
 
-/// 机场常在订阅里塞“剩余流量 / 套餐到期”等占位节点，导入时忽略。
+/// 机场常在订阅里塞“剩余流量 / 套餐到期”等占位节点。
+/// 保留它们供人查看，但标记为 info，连接与测速时跳过。
 pub fn is_info_node(n: &Node) -> bool {
     const KEYS: &[&str] = &[
         "剩余流量",
@@ -97,13 +98,17 @@ pub fn is_info_node(n: &Node) -> bool {
     KEYS.iter().any(|k| n.name.contains(k))
 }
 
-fn strip_info_nodes(sub: &mut ParsedSubscription) {
-    let before = sub.nodes.len();
-    sub.nodes.retain(|n| !is_info_node(n));
-    let removed = before - sub.nodes.len();
-    if removed > 0 {
+fn mark_info_nodes(sub: &mut ParsedSubscription) {
+    let mut marked = 0;
+    for node in &mut sub.nodes {
+        if is_info_node(node) {
+            node.info = true;
+            marked += 1;
+        }
+    }
+    if marked > 0 {
         sub.warnings
-            .push(format!("已忽略 {removed} 个订阅信息占位节点"));
+            .push(format!("已标记 {marked} 个订阅信息条目"));
     }
 }
 
@@ -412,12 +417,13 @@ proxies:
     }
 
     #[test]
-    fn strips_info_placeholder_nodes() {
+    fn marks_info_placeholder_nodes() {
         let content = "ss://YWVzLTI1Ni1nY206cGFzcw==@1.2.3.4:8388#剩余流量：100 GB\nss://YWVzLTI1Ni1nY206cGFzcw==@1.2.3.4:8389#real-node";
         let sub = parse_subscription(content).unwrap();
-        assert_eq!(sub.nodes.len(), 1);
-        assert_eq!(sub.nodes[0].name, "real-node");
-        assert!(sub.warnings.iter().any(|w| w.contains("占位节点")));
+        assert_eq!(sub.nodes.len(), 2);
+        assert!(sub.nodes[0].info);
+        assert!(!sub.nodes[1].info);
+        assert!(sub.warnings.iter().any(|w| w.contains("信息条目")));
     }
 
     #[test]
