@@ -95,6 +95,23 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
 
     match key.code {
         KeyCode::Char('q') => app.should_quit = true,
+        KeyCode::Char('?') => app.mode = Mode::Help,
+        KeyCode::Char(',') => app.mode = Mode::Settings,
+        KeyCode::Char('L') => app.show_logs = !app.show_logs,
+        KeyCode::Char('i') => {
+            app.mode = Mode::Input;
+            app.input_kind = InputKind::Import;
+            app.input.clear();
+        }
+        KeyCode::Char('s') => app.disconnect(),
+        KeyCode::Char('C') => app.cycle_core(),
+        KeyCode::Char('R') => app.restart_core(),
+        KeyCode::Tab => {
+            app.focus = match app.focus {
+                crate::app::Focus::Groups => crate::app::Focus::Nodes,
+                crate::app::Focus::Nodes => crate::app::Focus::Groups,
+            }
+        }
         KeyCode::Char('j') | KeyCode::Down => {
             if groups_focus {
                 app.move_group_down()
@@ -123,38 +140,6 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 app.move_bottom();
             }
         }
-        KeyCode::Char('t') => app.test_selected(),
-        KeyCode::Char('T') => app.test_all(),
-        KeyCode::Char('u') => app.update_current_subscription(),
-        KeyCode::Char('d') => app.request_delete(),
-        KeyCode::Char('n') => {
-            app.group_op = Some(GroupOp::Create);
-            app.mode = Mode::Input;
-            app.input_kind = InputKind::GroupName;
-            app.input.clear();
-        }
-        KeyCode::Char('r') => {
-            app.group_op = Some(GroupOp::Rename);
-            app.mode = Mode::Input;
-            app.input_kind = InputKind::GroupName;
-            app.input.clear();
-        }
-        KeyCode::Char('m') => app.start_move(),
-        KeyCode::Char('x') => app.remove_selected_from_group(),
-        KeyCode::Char('e') => app.request_edit(),
-        KeyCode::Char('L') => app.show_logs = !app.show_logs,
-        KeyCode::Char('?') => app.mode = Mode::Help,
-        KeyCode::Char(',') => app.mode = Mode::Settings,
-        KeyCode::Char('i') => {
-            app.mode = Mode::Input;
-            app.input_kind = InputKind::Import;
-            app.input.clear();
-        }
-        KeyCode::Char('/') => {
-            app.mode = Mode::Input;
-            app.input_kind = InputKind::Search;
-            app.input.clear();
-        }
         KeyCode::Enter => {
             if groups_focus {
                 app.apply_group()
@@ -162,15 +147,41 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 app.activate_selected()
             }
         }
-        KeyCode::Char('s') => app.disconnect(),
-        KeyCode::Char('C') => app.cycle_core(),
-        KeyCode::Char('R') => app.restart_core(),
-        KeyCode::Char('o') => app.toggle_sort(),
-        KeyCode::Tab => {
-            app.focus = match app.focus {
-                crate::app::Focus::Groups => crate::app::Focus::Nodes,
-                crate::app::Focus::Nodes => crate::app::Focus::Groups,
-            }
+        // 分组页按键
+        KeyCode::Char('n') if groups_focus => {
+            app.group_op = Some(GroupOp::Create);
+            app.mode = Mode::Input;
+            app.input_kind = InputKind::GroupName;
+            app.input.clear();
+        }
+        KeyCode::Char('r') if groups_focus => {
+            app.group_op = Some(GroupOp::Rename);
+            app.mode = Mode::Input;
+            app.input_kind = InputKind::GroupName;
+            app.input.clear();
+        }
+        KeyCode::Char('d') if groups_focus => app.request_delete_group(),
+        KeyCode::Char('u') if groups_focus => app.update_current_subscription(),
+        // 节点页按键
+        KeyCode::Char('t') if !groups_focus => app.test_selected(),
+        KeyCode::Char('T') if !groups_focus => app.test_all(),
+        KeyCode::Char('e') if !groups_focus => app.request_edit(),
+        KeyCode::Char('m') if !groups_focus => app.start_move(),
+        KeyCode::Char('x') if !groups_focus => app.remove_selected_from_group(),
+        KeyCode::Char('d') if !groups_focus => app.request_delete(),
+        KeyCode::Char('o') if !groups_focus => app.toggle_sort(),
+        KeyCode::Char('/') if !groups_focus => {
+            app.mode = Mode::Input;
+            app.input_kind = InputKind::Search;
+            app.input.clear();
+        }
+        // 在错误的页面按了对应按键，给提示
+        KeyCode::Char('n') | KeyCode::Char('r') | KeyCode::Char('u') => {
+            app.set_error("先按 Tab 切到分组页再操作分组");
+        }
+        KeyCode::Char('t') | KeyCode::Char('T') | KeyCode::Char('e') | KeyCode::Char('m')
+        | KeyCode::Char('x') | KeyCode::Char('o') | KeyCode::Char('/') => {
+            app.set_error("先按 Tab 切到节点页再操作节点");
         }
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             app.should_quit = true;

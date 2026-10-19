@@ -524,20 +524,49 @@ fn draw_logs(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
-    let hints: &[(&str, &str)] = match app.mode {
-        Mode::Input => &[("Enter", "确认"), ("Esc", "取消")],
-        Mode::Help => &[("任意键", "关闭")],
-        _ => &[
-            ("Enter", "连接"),
-            ("t", "测速"),
-            ("i", "导入"),
-            ("m", "分组"),
-            ("R", "重启"),
-            ("C", "内核"),
-            (",", "设置"),
-            ("?", "全部按键"),
-            ("q", "退出"),
-        ],
+    let (hints, tab_hint): (&[(&str, &str)], &str) = match app.mode {
+        Mode::Input => (&[("Enter", "确认"), ("Esc", "取消")], ""),
+        Mode::Help => (&[("任意键", "关闭")], ""),
+        Mode::Settings => (
+            &[
+                ("c", "core"),
+                ("s", "策略"),
+                ("t", "TUN"),
+                ("g", "直连"),
+                ("a", "自动连接"),
+                ("e", "编辑"),
+                ("Esc", "关闭"),
+            ],
+            "",
+        ),
+        Mode::PickGroup => (&[("j/k", "选择"), ("Enter", "确认"), ("Esc", "取消")], ""),
+        Mode::Confirm => (&[("y", "确认"), ("n", "取消")], ""),
+        _ if app.focus == Focus::Groups => (
+            &[
+                ("j/k", "移动"),
+                ("Enter", "进入"),
+                ("n", "新建"),
+                ("r", "改名"),
+                ("d", "删除"),
+                ("u", "更新订阅"),
+                ("?" , "帮助"),
+                ("q", "退出"),
+            ],
+            "Tab 节点",
+        ),
+        _ => (
+            &[
+                ("Enter", "连接"),
+                ("t/T", "测速"),
+                ("e", "编辑"),
+                ("m", "分组"),
+                ("d", "删除"),
+                ("i", "导入"),
+                ("?" , "帮助"),
+                ("q", "退出"),
+            ],
+            "Tab 分组",
+        ),
     };
 
     let mut spans = Vec::new();
@@ -549,6 +578,12 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         spans.push(Span::styled(
             format!(" {label} "),
             Style::default().fg(MUTED),
+        ));
+    }
+    if !tab_hint.is_empty() {
+        spans.push(Span::styled(
+            format!(" {tab_hint} "),
+            Style::default().fg(ACCENT),
         ));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -597,12 +632,31 @@ fn draw_input(frame: &mut Frame, app: &App) {
 }
 
 fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
-    let area = centered(50, 7, area);
-    let name = app
-        .pending_delete
-        .and_then(|id| app.nodes.iter().find(|n| n.id == id))
-        .map(|n| n.name.clone())
-        .unwrap_or_default();
+    let area = centered(52, 8, area);
+
+    let (title, target, note) = if let Some(filter) = app.pending_group_delete {
+        let label = app
+            .groups
+            .iter()
+            .find(|g| g.filter == filter)
+            .map(|g| g.label.clone())
+            .unwrap_or_default();
+        match filter {
+            crate::app::GroupFilter::Sub(_) => (
+                " 删除订阅 ",
+                label,
+                "会同时删除该订阅下的节点",
+            ),
+            _ => (" 删除分组 ", label, "分组删除后，节点仍保留在“全部”中"),
+        }
+    } else {
+        let name = app
+            .pending_delete
+            .and_then(|id| app.nodes.iter().find(|n| n.id == id))
+            .map(|n| n.name.clone())
+            .unwrap_or_default();
+        (" 确认 ", name, "只删除这个节点")
+    };
 
     frame.render_widget(Clear, area);
     fill(area, frame);
@@ -610,9 +664,11 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
         Paragraph::new(vec![
             Line::from(""),
             Line::from(vec![
-                Span::styled("确认删除  ", Style::default().fg(MUTED)),
-                Span::styled(name, Style::default().fg(RED).add_modifier(Modifier::BOLD)),
+                Span::styled(title.trim().to_string(), Style::default().fg(MUTED)),
+                Span::raw("  "),
+                Span::styled(target, Style::default().fg(RED).add_modifier(Modifier::BOLD)),
             ]),
+            Line::from(Span::styled(note, Style::default().fg(BORDER))),
             Line::from(""),
             Line::from(vec![
                 Span::styled(" y ", Style::default().fg(BG).bg(RED)),
@@ -624,7 +680,7 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
         .block(
             Block::bordered()
                 .border_type(BorderType::Rounded)
-                .title(Span::styled(" 确认 ", Style::default().fg(RED)))
+                .title(Span::styled(title, Style::default().fg(RED)))
                 .border_style(Style::default().fg(RED))
                 .padding(Padding::horizontal(1)),
         ),
@@ -805,15 +861,15 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         key("R", "重启 core"),
         key("o", "按延迟排序 / 恢复"),
         key("C", "循环切换内核"),
-        key("t / T", "测速选中 / 全部分组"),
+        key("t / T", "测速选中 / 当前分组（节点页）"),
         key("i", "导入链接或订阅"),
         key("/", "搜索"),
         key("e", "编辑节点配置"),
         key("n / r", "新建分组 / 重命名"),
-        key("m", "移动节点到其他分组"),
+        key("m", "移动节点到其他分组（节点页）"),
         key("x", "从当前手动分组移出"),
-        key("u", "更新订阅"),
-        key("d", "删除节点"),
+        key("u", "更新订阅（分组页）"),
+        key("d", "删除（分组页删组 / 节点页删节点）"),
         key(",", "设置（策略 / TUN / core）"),
         key("L", "显示 / 隐藏日志"),
         key("q", "退出"),

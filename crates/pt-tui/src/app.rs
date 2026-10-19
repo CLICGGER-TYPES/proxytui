@@ -108,6 +108,7 @@ pub struct App {
     pub show_logs: bool,
     pub proxy: SystemProxy,
     pub pending_delete: Option<Uuid>,
+    pub pending_group_delete: Option<GroupFilter>,
     pub traffic: Option<pt_app::traffic::Traffic>,
     pub testing: bool,
     pub test_done: usize,
@@ -193,6 +194,7 @@ impl App {
             show_logs: true,
             proxy: SystemProxy::new(cache_dir),
             pending_delete: None,
+            pending_group_delete: None,
             traffic: None,
             testing: false,
             test_done: 0,
@@ -473,11 +475,14 @@ impl App {
 
     pub fn apply_group(&mut self) {
         if let Some(g) = self.groups.get(self.group_cursor) {
+            let label = g.label.clone();
             self.group_filter = g.filter;
             self.selected = 0;
             self.rebuild_visible();
             self.ensure_selectable();
             self.save_group();
+            self.focus = Focus::Nodes;
+            self.set_status(format!("分组: {label}"));
         }
     }
 
@@ -882,6 +887,19 @@ impl App {
         }
     }
 
+    pub fn request_delete_group(&mut self) {
+        match self.group_filter {
+            GroupFilter::All => self.set_error("“全部”分组不能删除"),
+            GroupFilter::Sub(id) | GroupFilter::Manual(id) => {
+                let filter = self.group_filter;
+                self.pending_group_delete = Some(filter);
+                self.pending_delete = None;
+                let _ = id;
+                self.mode = Mode::Confirm;
+            }
+        }
+    }
+
     pub fn request_delete(&mut self) {
         let Some(node) = self.selected_node().cloned() else {
             return;
@@ -892,6 +910,34 @@ impl App {
 
     pub fn confirm_delete(&mut self) {
         self.mode = Mode::Normal;
+        if let Some(filter) = self.pending_group_delete.take() {
+            match filter {
+                GroupFilter::Sub(id) => {
+                    if let Err(e) = self.store.delete_subscription(id) {
+                        self.set_error(format!("删除订阅失败: {e}"));
+                        return;
+                    }
+                    if self.group_filter == GroupFilter::Sub(id) {
+                        self.group_filter = GroupFilter::All;
+                    }
+                    let _ = self.reload();
+                    self.set_status("订阅及其节点已删除");
+                }
+                GroupFilter::Manual(id) => {
+                    if let Err(e) = self.store.delete_group(id) {
+                        self.set_error(format!("删除分组失败: {e}"));
+                        return;
+                    }
+                    if self.group_filter == GroupFilter::Manual(id) {
+                        self.group_filter = GroupFilter::All;
+                    }
+                    let _ = self.reload();
+                    self.set_status("分组已删除，节点保留在全部中");
+                }
+                GroupFilter::All => {}
+            }
+            return;
+        }
         let Some(id) = self.pending_delete.take() else {
             return;
         };
@@ -911,6 +957,7 @@ impl App {
 
     pub fn cancel_confirm(&mut self) {
         self.pending_delete = None;
+        self.pending_group_delete = None;
         self.mode = Mode::Normal;
     }
 
