@@ -72,7 +72,8 @@
 - [ ] `Q` 二维码可扫
 - [ ] `backup` / `restore` 后节点数一致
 - [ ] `export` 链接可被 v2rayN 导入
-- [ ] SIP008 / Clash YAML / sing-box JSON / base64 导入
+- [x] SIP008 / Clash YAML / sing-box JSON / base64 导入
+- [x] v2rayN 数据库导入（合成 schema 验证：3 节点 + 1 订阅）
 
 ### 显示
 

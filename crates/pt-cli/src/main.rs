@@ -59,6 +59,11 @@ enum Cmd {
     Daemon,
     /// 打印 systemd user service 模板
     Service,
+    /// 从 v2rayN 数据库导入节点和订阅（best-effort）
+    ImportV2rayn {
+        /// v2rayN 的 guiNDB.db 路径
+        path: String,
+    },
     /// 自检（目前支持 proxy）
     Selftest {
         /// proxy
@@ -104,6 +109,7 @@ fn main() -> Result<()> {
         Cmd::GeoUpdate => geo_update(),
         Cmd::Daemon => daemon(),
         Cmd::Service => service(),
+        Cmd::ImportV2rayn { path } => import_v2rayn(&path),
         Cmd::Selftest { what } => selftest(&what),
         Cmd::Render { core, node, prev, next } => render(&core, node.as_deref(), prev.as_deref(), next.as_deref()),
         Cmd::Edit { node } => edit(&node),
@@ -459,6 +465,173 @@ fn service() -> Result<()> {
         "[Unit]\nDescription=proxytui\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nExecStart={} daemon\nRestart=on-failure\nRestartSec=3\nEnvironment=RUST_LOG=info\n\n[Install]\nWantedBy=default.target",
         bin.display()
     );
+    Ok(())
+}
+
+fn import_v2rayn(path: &str) -> Result<()> {
+    use rusqlite::Connection;
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .with_context(|| format!("打开 v2rayN 数据库失败: {path}"))?;
+    let mut store = open_store()?;
+
+    let cols = |table: &str| -> Vec<String> {
+        let mut stmt = match conn.prepare(&format!("PRAGMA table_info({table})")) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        stmt.query_map([], |r| r.get::<_, String>(1))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    };
+    let get = |row: &std::collections::HashMap<String, String>, keys: &[&str]| -> String {
+        for k in keys {
+            if let Some(v) = row.get(*k) {
+                if !v.trim().is_empty() {
+                    return v.trim().to_string();
+                }
+            }
+        }
+        String::new()
+    };
+
+    let mut nodes_added = 0usize;
+    let profile_cols = cols("ProfileItem");
+    if !profile_cols.is_empty() {
+        let mut stmt = conn.prepare("SELECT * FROM ProfileItem")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let mut map = std::collections::HashMap::new();
+            for (i, name) in profile_cols.iter().enumerate() {
+                let v: rusqlite::types::Value = r.get(i).unwrap_or(rusqlite::types::Value::Null);
+                let s = match v {
+                    rusqlite::types::Value::Text(t) => t,
+                    rusqlite::types::Value::Integer(n) => n.to_string(),
+                    rusqlite::types::Value::Real(f) => f.to_string(),
+                    _ => String::new(),
+                };
+                map.insert(name.clone(), s);
+            }
+            let ctype: i64 = get(&map, &["configType"]).parse().unwrap_or(0);
+            let server = get(&map, &["address"]);
+            let port: u16 = get(&map, &["port"]).parse().unwrap_or(0);
+            if server.is_empty() || port == 0 {
+                continue;
+            }
+            let name = {
+                let n = get(&map, &["remarks"]);
+                if n.is_empty() { format!("{server}:{port}") } else { n }
+            };
+            let protocol = match ctype {
+                1 => pt_core::Protocol::Vmess,
+                3 => pt_core::Protocol::Shadowsocks,
+                4 => pt_core::Protocol::Socks,
+                5 => pt_core::Protocol::Vless,
+                6 => pt_core::Protocol::Trojan,
+                7 => pt_core::Protocol::Hysteria2,
+                8 => pt_core::Protocol::Tuic,
+                10 => pt_core::Protocol::Http,
+                11 => pt_core::Protocol::AnyTls,
+                _ => continue,
+            };
+            let mut node = pt_core::Node::new(name, protocol, server, port);
+            let id = get(&map, &["id"]);
+            match protocol {
+                pt_core::Protocol::Vmess | pt_core::Protocol::Vless => {
+                    node.uuid = (!id.is_empty()).then_some(id.clone());
+                }
+                pt_core::Protocol::Shadowsocks => {
+                    node.cipher = Some(get(&map, &["security"])).filter(|s| !s.is_empty());
+                    node.password = Some(id.clone()).filter(|s| !s.is_empty());
+                }
+                pt_core::Protocol::Trojan
+                | pt_core::Protocol::Hysteria2
+                | pt_core::Protocol::Tuic
+                | pt_core::Protocol::AnyTls => {
+                    let pw = get(&map, &["password"]);
+                    node.password = Some(if pw.is_empty() { id.clone() } else { pw })
+                        .filter(|s| !s.is_empty());
+                    if protocol == pt_core::Protocol::Tuic {
+                        node.uuid = (!id.is_empty()).then_some(id.clone());
+                    }
+                }
+                pt_core::Protocol::Socks | pt_core::Protocol::Http => {
+                    let u = get(&map, &["username"]);
+                    let p = get(&map, &["password"]);
+                    node.username = (!u.is_empty()).then_some(u);
+                    node.password = (!p.is_empty()).then_some(p);
+                }
+                _ => {}
+            }
+            let net = get(&map, &["network"]);
+            node.transport.kind = pt_core::TransportKind::from_str_loose(&net);
+            let host = get(&map, &["requestHost", "host"]);
+            let path = get(&map, &["path"]);
+            node.transport.host = (!host.is_empty()).then_some(host);
+            node.transport.path = (!path.is_empty()).then_some(path);
+            let sec = get(&map, &["streamSecurity"]);
+            node.tls.enabled = sec.eq_ignore_ascii_case("tls") || sec.eq_ignore_ascii_case("reality");
+            let sni = get(&map, &["sni"]);
+            node.tls.sni = (!sni.is_empty()).then_some(sni);
+            let alpn = get(&map, &["alpn"]);
+            node.tls.alpn = alpn.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            node.tls.fingerprint = Some(get(&map, &["fingerprint"])).filter(|s| !s.is_empty());
+            let fp = get(&map, &["publicKey"]);
+            if !fp.is_empty() {
+                node.tls.reality = Some(pt_core::Reality {
+                    public_key: fp,
+                    short_id: Some(get(&map, &["shortId"])).filter(|s| !s.is_empty()),
+                    spider_x: None,
+                });
+            }
+            node.flow = Some(get(&map, &["flow"])).filter(|s| !s.is_empty());
+            node.alter_id = get(&map, &["alterId"]).parse().ok();
+            if store.upsert_node(&node).is_ok() {
+                nodes_added += 1;
+            }
+        }
+    }
+
+    let mut subs_added = 0usize;
+    let sub_cols = cols("SubItem");
+    if !sub_cols.is_empty() {
+        let mut stmt = conn.prepare("SELECT * FROM SubItem")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let mut map = std::collections::HashMap::new();
+            for (i, name) in sub_cols.iter().enumerate() {
+                let v: rusqlite::types::Value = r.get(i).unwrap_or(rusqlite::types::Value::Null);
+                let s = match v {
+                    rusqlite::types::Value::Text(t) => t,
+                    rusqlite::types::Value::Integer(n) => n.to_string(),
+                    rusqlite::types::Value::Real(f) => f.to_string(),
+                    _ => String::new(),
+                };
+                map.insert(name.clone(), s);
+            }
+            let url = get(&map, &["url"]);
+            if url.is_empty() {
+                continue;
+            }
+            let name = {
+                let n = get(&map, &["remarks"]);
+                if n.is_empty() { url.clone() } else { n }
+            };
+            let mut sub = pt_core::Subscription::new(name, url);
+            sub.auto_update_hours = get(&map, &["autoUpdateInterval"]).parse().unwrap_or(24);
+            sub.user_agent = Some(get(&map, &["userAgent"])).filter(|s| !s.is_empty());
+            sub.filter = get(&map, &["filter"]);
+            sub.memo = get(&map, &["memo"]);
+            if store.upsert_subscription(&sub).is_ok() {
+                subs_added += 1;
+            }
+        }
+    }
+
+    println!("v2rayN 导入: {nodes_added} 个节点, {subs_added} 个订阅");
+    println!("订阅不会自动拉取，请在 TUI 里按 u 更新");
     Ok(())
 }
 

@@ -76,6 +76,7 @@ proxytui speed <name>    # 下载测速
 proxytui backup <path>   # 备份数据库
 proxytui restore <path>  # 恢复数据库
 proxytui export          # 导出分享链接
+proxytui import-v2rayn <guiNDB.db>  # 从 v2rayN 数据库导入（best-effort）
 proxytui geo-update      # 更新 Geo 文件与规则集
 proxytui daemon          # 无 TUI 常驻
 proxytui service         # 打印 systemd user service
@@ -144,6 +145,7 @@ crates/pt-cli    二进制入口
 ## 与 v2rayN 互通
 
 - 导入：标准分享链接、base64 链接列表、Clash YAML、sing-box JSON、SIP008
+- v2rayN 数据库：`import-v2rayn` 按 ProfileItem/SubItem 表导入（best-effort，字段随版本可能不同）
 - 导出：`proxytui export` 输出标准分享链接，可直接被 v2rayN 导入
 - 不支持 v2rayN 的本地数据库整库导入（没有稳定公开格式）
 

@@ -1897,6 +1897,7 @@ dependencies = [
  "pt-app",
  "pt-core",
  "pt-tui",
+ "rusqlite",
  "serde_json",
  "tokio",
  "uuid",
