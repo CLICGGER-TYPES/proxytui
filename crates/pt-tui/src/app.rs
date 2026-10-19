@@ -64,10 +64,69 @@ pub enum SettingsField {
     TestUrl,
     Concurrency,
     SystemProxy,
+    DnsEnabled,
+    DnsDirect,
+    DnsRemote,
     EditConfig,
 }
 
-pub const SETTINGS_ITEMS: usize = 24;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsCategory {
+    Basic,
+    Network,
+    Route,
+    Dns,
+    Tun,
+    Test,
+    Advanced,
+}
+
+impl SettingsCategory {
+    pub const ALL: [SettingsCategory; 7] = [
+        Self::Basic,
+        Self::Network,
+        Self::Route,
+        Self::Dns,
+        Self::Tun,
+        Self::Test,
+        Self::Advanced,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Basic => "基础",
+            Self::Network => "网络",
+            Self::Route => "路由",
+            Self::Dns => "DNS",
+            Self::Tun => "TUN",
+            Self::Test => "测速",
+            Self::Advanced => "高级",
+        }
+    }
+
+    pub fn fields(self) -> &'static [SettingsField] {
+        use SettingsField::*;
+        match self {
+            Self::Basic => &[Core, Strategy, AutoConnect, SystemProxy],
+            Self::Network => &[
+                MixedPort,
+                ApiPort,
+                AllowLan,
+                AuthUser,
+                AuthPass,
+                BindInterface,
+                Udp,
+            ],
+            Self::Route => &[RouteMode, CnDirect, BlockAds, Rules, DomainStrategy],
+            Self::Dns => &[DnsEnabled, DnsDirect, DnsRemote],
+            Self::Tun => &[Tun, TunStack, TunMtu],
+            Self::Test => &[TestUrl, Concurrency],
+            Self::Advanced => &[LogLevel, EditConfig],
+        }
+    }
+}
+
+pub const SETTINGS_ITEMS: usize = 26;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupOp {
@@ -135,6 +194,8 @@ pub struct App {
     pub sort_latency: bool,
     pub help_scroll: u16,
     pub settings_cursor: usize,
+    pub settings_category: usize,
+    pub settings_category_focus: bool,
     pub settings_field: Option<SettingsField>,
     pub routing_cursor: usize,
     pub pending_rule_delete: Option<usize>,
@@ -250,6 +311,8 @@ impl App {
             sort_latency: false,
             help_scroll: 0,
             settings_cursor: 0,
+            settings_category: 0,
+            settings_category_focus: true,
             settings_field: None,
             routing_cursor: 0,
             pending_rule_delete: None,
@@ -1120,51 +1183,82 @@ impl App {
         self.mode = if from_routing { Mode::Routing } else { Mode::Normal };
     }
 
+    pub fn open_settings(&mut self) {
+        self.settings_category = self.settings_category.min(SettingsCategory::ALL.len() - 1);
+        self.settings_cursor = 0;
+        self.settings_category_focus = true;
+        self.mode = Mode::Settings;
+    }
+
+    fn current_category(&self) -> SettingsCategory {
+        *SettingsCategory::ALL
+            .get(self.settings_category)
+            .unwrap_or(&SettingsCategory::Basic)
+    }
+
+    pub fn current_fields(&self) -> &'static [SettingsField] {
+        self.current_category().fields()
+    }
+
+    pub fn current_category_label(&self) -> String {
+        self.current_category().label().to_string()
+    }
+
     pub fn settings_down(&mut self) {
-        if self.settings_cursor + 1 < SETTINGS_ITEMS {
+        if self.settings_category_focus {
+            if self.settings_category + 1 < SettingsCategory::ALL.len() {
+                self.settings_category += 1;
+                self.settings_cursor = 0;
+            }
+        } else if self.settings_cursor + 1 < self.current_fields().len() {
             self.settings_cursor += 1;
         }
     }
 
     pub fn settings_up(&mut self) {
-        self.settings_cursor = self.settings_cursor.saturating_sub(1);
+        if self.settings_category_focus {
+            self.settings_category = self.settings_category.saturating_sub(1);
+            self.settings_cursor = 0;
+        } else {
+            self.settings_cursor = self.settings_cursor.saturating_sub(1);
+        }
     }
 
     pub fn settings_top(&mut self) {
+        if self.settings_category_focus {
+            self.settings_category = 0;
+        }
         self.settings_cursor = 0;
     }
 
     pub fn settings_bottom(&mut self) {
-        self.settings_cursor = SETTINGS_ITEMS - 1;
+        if self.settings_category_focus {
+            self.settings_category = SettingsCategory::ALL.len() - 1;
+        }
+        self.settings_cursor = self.current_fields().len().saturating_sub(1);
+    }
+
+    pub fn settings_enter(&mut self) {
+        if self.settings_category_focus {
+            self.settings_category_focus = false;
+            self.settings_cursor = 0;
+        } else {
+            self.settings_activate();
+        }
+    }
+
+    pub fn settings_toggle_focus(&mut self) {
+        self.settings_category_focus = !self.settings_category_focus;
+        if !self.settings_category_focus {
+            self.settings_cursor = 0;
+        }
     }
 
     fn settings_field(&self) -> SettingsField {
-        match self.settings_cursor {
-            0 => SettingsField::Core,
-            1 => SettingsField::Strategy,
-            2 => SettingsField::AutoConnect,
-            3 => SettingsField::Tun,
-            4 => SettingsField::TunStack,
-            5 => SettingsField::TunMtu,
-            6 => SettingsField::MixedPort,
-            7 => SettingsField::ApiPort,
-            8 => SettingsField::AllowLan,
-            9 => SettingsField::AuthUser,
-            10 => SettingsField::AuthPass,
-            11 => SettingsField::LogLevel,
-            12 => SettingsField::BindInterface,
-            13 => SettingsField::Udp,
-            14 => SettingsField::RouteMode,
-            15 => SettingsField::CnDirect,
-            16 => SettingsField::BlockAds,
-            17 => SettingsField::Rules,
-            18 => SettingsField::DomainStrategy,
-            19 => SettingsField::Dns,
-            20 => SettingsField::TestUrl,
-            21 => SettingsField::Concurrency,
-            22 => SettingsField::SystemProxy,
-            _ => SettingsField::EditConfig,
-        }
+        self.current_fields()
+            .get(self.settings_cursor)
+            .copied()
+            .unwrap_or(SettingsField::Core)
     }
 
     pub fn open_share(&mut self) {
@@ -1247,10 +1341,6 @@ impl App {
         if self.dns_cursor == 0 {
             self.settings.dns.enabled = !self.settings.dns.enabled;
             self.save_settings();
-            self.set_status(format!(
-                "DNS 已{}",
-                if self.settings.dns.enabled { "启用" } else { "关闭" }
-            ));
         }
     }
 
@@ -1296,32 +1386,16 @@ impl App {
             pt_core::settings::TunStack::Gvisor => pt_core::settings::TunStack::Mixed,
         };
         self.save_settings();
-        self.set_status(format!(
-            "TUN 栈: {}",
-            match self.settings.tun.stack {
-                pt_core::settings::TunStack::Mixed => "mixed",
-                pt_core::settings::TunStack::System => "system",
-                pt_core::settings::TunStack::Gvisor => "gvisor",
-            }
-        ));
     }
 
     pub fn toggle_allow_lan(&mut self) {
         self.settings.allow_lan = !self.settings.allow_lan;
         self.save_settings();
-        self.set_status(format!(
-            "局域网访问已{}",
-            if self.settings.allow_lan { "开启" } else { "关闭" }
-        ));
     }
 
     pub fn toggle_udp(&mut self) {
         self.settings.udp = !self.settings.udp;
         self.save_settings();
-        self.set_status(format!(
-            "UDP 已{}（Xray）",
-            if self.settings.udp { "开启" } else { "关闭" }
-        ));
     }
 
     pub fn cycle_log_level(&mut self) {
@@ -1332,7 +1406,6 @@ impl App {
             _ => "debug".into(),
         };
         self.save_settings();
-        self.set_status(format!("日志级别: {}", self.settings.log_level));
     }
 
     /// Enter / Space：切换开关，或进入数值编辑。
@@ -1350,6 +1423,12 @@ impl App {
             SettingsField::LogLevel => self.cycle_log_level(),
             SettingsField::BindInterface => self.begin_setting_input(SettingsField::BindInterface),
             SettingsField::Udp => self.toggle_udp(),
+            SettingsField::DnsEnabled => {
+                self.settings.dns.enabled = !self.settings.dns.enabled;
+                self.save_settings();
+            }
+            SettingsField::DnsDirect => self.begin_setting_input(SettingsField::DnsDirect),
+            SettingsField::DnsRemote => self.begin_setting_input(SettingsField::DnsRemote),
             SettingsField::Dns => self.open_dns(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
             SettingsField::RouteMode => self.cycle_route_mode(),
@@ -1380,6 +1459,12 @@ impl App {
             SettingsField::LogLevel => self.cycle_log_level(),
             SettingsField::BindInterface => self.begin_setting_input(SettingsField::BindInterface),
             SettingsField::Udp => self.toggle_udp(),
+            SettingsField::DnsEnabled => {
+                self.settings.dns.enabled = !self.settings.dns.enabled;
+                self.save_settings();
+            }
+            SettingsField::DnsDirect => self.begin_setting_input(SettingsField::DnsDirect),
+            SettingsField::DnsRemote => self.begin_setting_input(SettingsField::DnsRemote),
             SettingsField::Dns => self.open_dns(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
             SettingsField::RouteMode => self.cycle_route_mode(),
@@ -1419,6 +1504,8 @@ impl App {
             SettingsField::BindInterface => {
                 self.settings.bind_interface.clone().unwrap_or_default()
             }
+            SettingsField::DnsDirect => self.settings.dns.direct.clone(),
+            SettingsField::DnsRemote => self.settings.dns.remote.clone(),
             _ => String::new(),
         };
         self.input_kind = InputKind::SettingValue;
@@ -1478,6 +1565,24 @@ impl App {
                     Some(text.to_string()).filter(|s| !s.is_empty());
                 self.save_settings();
                 self.set_status("绑定网卡已更新");
+            }
+            SettingsField::DnsDirect => {
+                if text.is_empty() {
+                    self.set_error("直连 DNS 不能为空");
+                } else {
+                    self.settings.dns.direct = text.to_string();
+                    self.save_settings();
+                    self.set_status("直连 DNS 已更新");
+                }
+            }
+            SettingsField::DnsRemote => {
+                if text.is_empty() {
+                    self.set_error("远程 DNS 不能为空");
+                } else {
+                    self.settings.dns.remote = text.to_string();
+                    self.save_settings();
+                    self.set_status("远程 DNS 已更新");
+                }
             }
             SettingsField::TestUrl => {
                 if text.is_empty() {

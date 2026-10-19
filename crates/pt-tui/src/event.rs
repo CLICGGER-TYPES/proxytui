@@ -207,13 +207,25 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     if app.mode == Mode::Settings {
         match key.code {
             KeyCode::Esc | KeyCode::Char(',') => app.mode = Mode::Normal,
+            KeyCode::Tab => app.settings_toggle_focus(),
             KeyCode::Char('j') | KeyCode::Down => app.settings_down(),
             KeyCode::Char('k') | KeyCode::Up => app.settings_up(),
             KeyCode::Char('g') | KeyCode::Home => app.settings_top(),
             KeyCode::Char('G') | KeyCode::End => app.settings_bottom(),
-            KeyCode::Enter | KeyCode::Char(' ') => app.settings_activate(),
-            KeyCode::Left | KeyCode::Char('h') => app.settings_adjust(-1),
-            KeyCode::Right | KeyCode::Char('l') => app.settings_adjust(1),
+            KeyCode::Enter => app.settings_enter(),
+            KeyCode::Char(' ') => app.settings_activate(),
+            KeyCode::Right | KeyCode::Char('l') => {
+                if app.settings_category_focus {
+                    app.settings_enter();
+                } else {
+                    app.settings_adjust(1);
+                }
+            }
+            KeyCode::Left | KeyCode::Char('h') => {
+                if !app.settings_category_focus {
+                    app.settings_adjust(-1);
+                }
+            }
             _ => {}
         }
         return;
@@ -238,7 +250,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             app.help_scroll = 0;
             app.mode = Mode::Help;
         }
-        KeyCode::Char(',') => app.mode = Mode::Settings,
+        KeyCode::Char(',') => app.open_settings(),
         KeyCode::Char('L') => app.show_logs = !app.show_logs,
         KeyCode::Char('i') => {
             app.mode = Mode::Input;
