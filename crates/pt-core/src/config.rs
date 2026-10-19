@@ -725,6 +725,25 @@ pub fn mihomo_config(node: &Node, s: &Settings) -> Result<String> {
             "proxies": ["proxy", "DIRECT"]
         }]),
     );
+    if s.sniff {
+        let mut sniff = Map::new();
+        if s.sniff_types.iter().any(|t| t == "http") {
+            sniff.insert(
+                "HTTP".into(),
+                json!({ "ports": ["80", "8080-8880"], "override-destination": true }),
+            );
+        }
+        if s.sniff_types.iter().any(|t| t == "tls") {
+            sniff.insert("TLS".into(), json!({ "ports": ["443", "8443"] }));
+        }
+        if s.sniff_types.iter().any(|t| t == "quic") {
+            sniff.insert("QUIC".into(), json!({ "ports": ["443", "8443"] }));
+        }
+        root.insert(
+            "sniffer".into(),
+            json!({ "enable": true, "sniff": Value::Object(sniff) }),
+        );
+    }
     root.insert("rules".into(), Value::Array(mihomo_rules(s)));
     // mihomo 的 DNS 接管暂不启用：fallback DoH 直连在国内网络不可达，
     // 关闭后由内核按域名转发给代理端解析，行为更稳定。
@@ -1109,15 +1128,40 @@ fn singbox_dns(s: &Settings) -> Value {
     if !s.dns.remote.is_empty() {
         servers.push(dns_server_json(&s.dns.remote, "remote", Some("proxy")));
     }
+    let dir = std::path::Path::new(&s.ruleset_dir);
+    let fakeip_ok = s.dns.fake_ip
+        && s.tun.enabled
+        && s.routing.cn_direct
+        && dir.join("geosite-cn.srs").exists();
+    if fakeip_ok {
+        servers.push(json!({
+            "type": "fakeip",
+            "tag": "fakeip",
+            "inet4_range": s.dns.fake_ip_range,
+            "inet6_range": "fc00::/18"
+        }));
+    }
+
+    let mut rules: Vec<Value> = Vec::new();
+    if fakeip_ok {
+        rules.push(json!({ "rule_set": ["geosite-cn"], "server": "local" }));
+        rules.push(json!({
+            "invert": true,
+            "rule_set": ["geosite-cn"],
+            "server": "fakeip"
+        }));
+    }
+    if s.dns.block_aaaa {
+        rules.push(json!({ "query_type": ["AAAA"], "action": "reject" }));
+    }
+
     let mut dns = json!({
         "servers": servers,
         "final": "remote",
         "strategy": "prefer_ipv4",
     });
-    if s.dns.block_aaaa {
-        dns["rules"] = json!([
-            { "query_type": ["AAAA"], "action": "reject" }
-        ]);
+    if !rules.is_empty() {
+        dns["rules"] = Value::Array(rules);
     }
     dns
 }
@@ -1237,10 +1281,18 @@ fn xray_dns(s: &Settings) -> Value {
     if !s.dns.remote.is_empty() {
         servers.push(json!(s.dns.remote));
     }
-    json!({
+    let mut dns = json!({
         "servers": servers,
         "queryStrategy": if s.dns.block_aaaa { "UseIPv4" } else { "UseIP" }
-    })
+    });
+    if s.dns.parallel_query {
+        dns["parallelQuery"] = json!(true);
+    }
+    if s.dns.serve_stale {
+        dns["serveStale"] = json!(true);
+        dns["serveStaleTTL"] = json!(3600);
+    }
+    dns
 }
 
 fn mihomo_action(action: RouteAction) -> &'static str {

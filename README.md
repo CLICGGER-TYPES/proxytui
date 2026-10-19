@@ -15,7 +15,8 @@
 - 路由：设置页进入“自定义规则”管理，支持 规则/全局/直连 三种模式、绕过大陆、域名/IP/端口/进程规则（直连/代理/阻断），规则可排序、启停
   - 自定义规则优先于“绕过大陆”，可覆盖国内域名/IP
   - 规则编辑用 `$EDITOR` 打开单条 JSON
-- DNS：直连 / 远程 DoH / Bootstrap / 阻止 AAAA；sing-box、Xray 生效，mihomo 暂不接管
+- DNS：直连 / 远程 DoH / Bootstrap / 阻止 AAAA / 并行查询 / 乐观缓存 / Fake-IP（TUN+绕过大陆）
+- mihomo：sniffer 流量探测
 - Geo：Xray geoip.dat/geosite.dat 自动下载与定时更新；sing-box rule-set 同步更新
 - 连接管理：配置校验 → 启动 → 端口探活，失败自动回滚
 - TUI 重启自动接管仍在运行的 core，不中断代理；`R` 手动重启 core

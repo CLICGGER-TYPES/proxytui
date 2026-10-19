@@ -73,6 +73,9 @@ pub enum SettingsField {
     DnsRemote,
     DnsBootstrap,
     DnsBlockAaaa,
+    DnsParallel,
+    DnsServeStale,
+    DnsFakeIp,
     Fragment,
     GeoHours,
     GeoUpdate,
@@ -131,7 +134,7 @@ impl SettingsCategory {
                 RouteOnly,
             ],
             Self::Route => &[RouteMode, CnDirect, BlockAds, Rules, DomainStrategy],
-            Self::Dns => &[DnsEnabled, DnsDirect, DnsRemote, DnsBootstrap, DnsBlockAaaa],
+            Self::Dns => &[DnsEnabled, DnsDirect, DnsRemote, DnsBootstrap, DnsBlockAaaa, DnsParallel, DnsServeStale, DnsFakeIp],
             Self::Tun => &[Tun, TunStack, TunMtu],
             Self::Test => &[TestUrl, Concurrency],
             Self::Advanced => &[LogLevel, Fragment, GeoHours, GeoUpdate, EditConfig],
@@ -1545,6 +1548,18 @@ impl App {
                 self.settings.dns.block_aaaa = !self.settings.dns.block_aaaa;
                 self.save_settings();
             }
+            SettingsField::DnsParallel => {
+                self.settings.dns.parallel_query = !self.settings.dns.parallel_query;
+                self.save_settings();
+            }
+            SettingsField::DnsServeStale => {
+                self.settings.dns.serve_stale = !self.settings.dns.serve_stale;
+                self.save_settings();
+            }
+            SettingsField::DnsFakeIp => {
+                self.settings.dns.fake_ip = !self.settings.dns.fake_ip;
+                self.save_settings();
+            }
             SettingsField::GeoHours => self.begin_setting_input(SettingsField::GeoHours),
             SettingsField::GeoUpdate => self.maybe_update_geo(true),
             SettingsField::Dns => self.open_dns(),
@@ -1598,6 +1613,18 @@ impl App {
             SettingsField::DnsBootstrap => self.begin_setting_input(SettingsField::DnsBootstrap),
             SettingsField::DnsBlockAaaa => {
                 self.settings.dns.block_aaaa = !self.settings.dns.block_aaaa;
+                self.save_settings();
+            }
+            SettingsField::DnsParallel => {
+                self.settings.dns.parallel_query = !self.settings.dns.parallel_query;
+                self.save_settings();
+            }
+            SettingsField::DnsServeStale => {
+                self.settings.dns.serve_stale = !self.settings.dns.serve_stale;
+                self.save_settings();
+            }
+            SettingsField::DnsFakeIp => {
+                self.settings.dns.fake_ip = !self.settings.dns.fake_ip;
                 self.save_settings();
             }
             SettingsField::GeoHours => self.begin_setting_input(SettingsField::GeoHours),

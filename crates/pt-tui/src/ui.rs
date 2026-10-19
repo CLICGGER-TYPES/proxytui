@@ -1547,6 +1547,21 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                 "阻止 AAAA".into(),
                 vec![onoff(app.settings.dns.block_aaaa), adj()],
             ),
+            DnsParallel => (
+                "并行查询".into(),
+                vec![onoff(app.settings.dns.parallel_query), Span::styled("  ←/→（Xray）", Style::default().fg(BORDER))],
+            ),
+            DnsServeStale => (
+                "乐观缓存".into(),
+                vec![onoff(app.settings.dns.serve_stale), Span::styled("  ←/→（Xray）", Style::default().fg(BORDER))],
+            ),
+            DnsFakeIp => (
+                "Fake-IP".into(),
+                vec![
+                    onoff(app.settings.dns.fake_ip),
+                    Span::styled("  ←/→（需 TUN + 绕过大陆）", Style::default().fg(BORDER)),
+                ],
+            ),
             Tun => ("TUN 开关".into(), vec![onoff(app.settings.tun.enabled), adj()]),
             TunStack => (
                 "TUN 栈".into(),
