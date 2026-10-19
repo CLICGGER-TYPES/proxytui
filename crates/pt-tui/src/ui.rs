@@ -300,7 +300,7 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
 
             let row = Row::new(vec![
                 Cell::from(Span::styled(marker, marker_style)),
-                Cell::from(Span::styled(n.name.clone(), name_style)),
+                Cell::from(Span::styled(display_name(&n.name), name_style)),
                 Cell::from(Span::styled(
                     n.protocol.scheme().to_uppercase(),
                     Style::default().fg(protocol_color(n.protocol)),
@@ -383,7 +383,7 @@ fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
     let mut lines = vec![
         Line::from(""),
         Line::from(Span::styled(
-            n.name.clone(),
+            display_name(&n.name),
             Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
         )),
         Line::from(vec![
@@ -583,6 +583,7 @@ fn draw_input(frame: &mut Frame, app: &App) {
     };
 
     frame.render_widget(Clear, area);
+    fill(area, frame);
     frame.render_widget(
         Paragraph::new(line).block(
             Block::bordered()
@@ -604,6 +605,7 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
         .unwrap_or_default();
 
     frame.render_widget(Clear, area);
+    fill(area, frame);
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(""),
@@ -705,6 +707,7 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
     ];
 
     frame.render_widget(Clear, area);
+    fill(area, frame);
     frame.render_widget(
         Paragraph::new(text).block(
             Block::bordered()
@@ -713,6 +716,13 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                 .border_style(Style::default().fg(ACCENT))
                 .padding(Padding::horizontal(1)),
         ),
+        area,
+    );
+}
+
+fn fill(area: Rect, frame: &mut Frame) {
+    frame.render_widget(
+        Block::default().style(Style::default().bg(BG)),
         area,
     );
 }
@@ -759,6 +769,7 @@ fn draw_pick_group(frame: &mut Frame, app: &App, area: Rect) {
     )));
 
     frame.render_widget(Clear, area);
+    fill(area, frame);
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::bordered()
@@ -809,6 +820,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
     ];
 
     frame.render_widget(Clear, area);
+    fill(area, frame);
     frame.render_widget(
         Paragraph::new(text).block(
             Block::bordered()
@@ -822,6 +834,28 @@ fn draw_help(frame: &mut Frame, area: Rect) {
 }
 
 // ---------------------------------------------------------------- helpers
+
+/// 把旗帜 emoji（两个 regional indicator）转成 ASCII 国家码，避免宽字符残影。
+fn display_name(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut out = String::with_capacity(name.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i] as u32;
+        if (0x1F1E6..=0x1F1FF).contains(&c) && i + 1 < chars.len() {
+            let d = chars[i + 1] as u32;
+            if (0x1F1E6..=0x1F1FF).contains(&d) {
+                out.push(((c - 0x1F1E6) as u8 + b'A') as char);
+                out.push(((d - 0x1F1E6) as u8 + b'A') as char);
+                i += 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
 
 fn border_style(focused: bool) -> Style {
     if focused {

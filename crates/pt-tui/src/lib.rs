@@ -11,8 +11,14 @@ use std::time::Duration;
 pub fn run() -> Result<()> {
     let mut app = App::new()?;
     let mut terminal = ratatui::init();
+    let mut last_mode = app.mode;
 
     loop {
+        // 弹窗开关时整屏清一次，彻底清掉宽字符残留
+        if app.mode != last_mode {
+            terminal.clear()?;
+            last_mode = app.mode;
+        }
         terminal.draw(|frame| ui::draw(frame, &mut app))?;
 
         if term_event::poll(Duration::from_millis(200))? {
