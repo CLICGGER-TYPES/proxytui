@@ -60,6 +60,15 @@ impl Store {
                 updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS traffic_stats (
+                day TEXT NOT NULL,
+                node_id TEXT NOT NULL,
+                sub_id TEXT,
+                up INTEGER NOT NULL DEFAULT 0,
+                down INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(day, node_id)
+            );
+
             CREATE TABLE IF NOT EXISTS meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -310,6 +319,74 @@ impl Store {
     pub fn backup_to(&self, path: &std::path::Path) -> Result<()> {
         self.conn.execute("VACUUM INTO ?1", params![path.to_string_lossy()])?;
         Ok(())
+    }
+
+    pub fn add_traffic(
+        &self,
+        day: &str,
+        node_id: Uuid,
+        sub_id: Option<Uuid>,
+        up: u64,
+        down: u64,
+    ) -> Result<()> {
+        self.conn.execute(
+            r#"INSERT INTO traffic_stats(day, node_id, sub_id, up, down)
+               VALUES(?1, ?2, ?3, ?4, ?5)
+               ON CONFLICT(day, node_id) DO UPDATE SET
+                 up = up + excluded.up,
+                 down = down + excluded.down,
+                 sub_id = excluded.sub_id"#,
+            params![
+                day,
+                node_id.to_string(),
+                sub_id.map(|u| u.to_string()),
+                up as i64,
+                down as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn traffic_node_totals(&self) -> Result<std::collections::HashMap<Uuid, (u64, u64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT node_id, SUM(up), SUM(down) FROM traffic_stats GROUP BY node_id")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (id, up, down) = row?;
+            if let Ok(id) = Uuid::parse_str(&id) {
+                out.insert(id, (up.max(0) as u64, down.max(0) as u64));
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn traffic_sub_totals(&self) -> Result<std::collections::HashMap<Uuid, (u64, u64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT sub_id, SUM(up), SUM(down) FROM traffic_stats WHERE sub_id IS NOT NULL GROUP BY sub_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (id, up, down) = row?;
+            if let Ok(id) = Uuid::parse_str(&id) {
+                out.insert(id, (up.max(0) as u64, down.max(0) as u64));
+            }
+        }
+        Ok(out)
     }
 
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {

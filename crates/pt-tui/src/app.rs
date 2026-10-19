@@ -254,6 +254,8 @@ pub struct App {
     pub traffic_rate: (f64, f64),
     pub node_traffic: HashMap<Uuid, (u64, u64)>,
     pub sub_traffic: HashMap<Uuid, (u64, u64)>,
+    pub history_node: HashMap<Uuid, (u64, u64)>,
+    pub history_sub: HashMap<Uuid, (u64, u64)>,
     pub share_link: String,
     pub chain_target: usize,
     pub chain_cursor: usize,
@@ -281,6 +283,8 @@ impl App {
             .unwrap_or_else(|| PathBuf::from("."))
             .join("proxytui");
         let store = Store::open(data_dir.join("proxytui.db"))?;
+        let history_node = store.traffic_node_totals().unwrap_or_default();
+        let history_sub = store.traffic_sub_totals().unwrap_or_default();
         let mut settings = store.settings()?;
         let nodes = store.nodes()?;
         let subscriptions = store.subscriptions()?;
@@ -377,6 +381,8 @@ impl App {
             traffic_rate: (0.0, 0.0),
             node_traffic: HashMap::new(),
             sub_traffic: HashMap::new(),
+            history_node: HashMap::new(),
+            history_sub: HashMap::new(),
             share_link: String::new(),
             chain_target: 0,
             chain_cursor: 0,
@@ -397,6 +403,8 @@ impl App {
             auto_inflight: HashSet::new(),
             last_auto_tick: Instant::now(),
         };
+        app.history_node = history_node;
+        app.history_sub = history_sub;
         app.rebuild_groups();
         app.restore_group(last_group.as_deref());
         app.rebuild_visible();
@@ -2723,11 +2731,28 @@ impl App {
                     let gained = self.node_traffic.entry(node).or_insert((0, 0));
                     gained.0 += du;
                     gained.1 += dd;
-                    if let Some(n) = self.nodes.iter().find(|n| n.id == node) {
+                    let sub_id = self.nodes.iter().find(|n| n.id == node).and_then(|n| {
                         if let pt_core::NodeSource::Subscription { sub_id, .. } = &n.source {
-                            let sub = self.sub_traffic.entry(*sub_id).or_insert((0, 0));
-                            sub.0 += du;
-                            sub.1 += dd;
+                            Some(*sub_id)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(sid) = sub_id {
+                        let sub = self.sub_traffic.entry(sid).or_insert((0, 0));
+                        sub.0 += du;
+                        sub.1 += dd;
+                    }
+                    if du > 0 || dd > 0 {
+                        let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
+                        let _ = self.store.add_traffic(&day, node, sub_id, du, dd);
+                        let hn = self.history_node.entry(node).or_insert((0, 0));
+                        hn.0 += du;
+                        hn.1 += dd;
+                        if let Some(sid) = sub_id {
+                            let hs = self.history_sub.entry(sid).or_insert((0, 0));
+                            hs.0 += du;
+                            hs.1 += dd;
                         }
                     }
                 }

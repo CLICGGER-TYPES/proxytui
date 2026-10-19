@@ -497,6 +497,12 @@ fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
             );
         }
     }
+    if let Some((up, down)) = app.history_node.get(&n.id) {
+        kv(
+            "累计流量",
+            format!("↑{}  ↓{}", fmt_bytes(*up), fmt_bytes(*down)),
+        );
+    }
     if let Some(sub) = subscription_of(app, n) {
         kv("来源", sub);
     }
@@ -1293,6 +1299,13 @@ fn draw_sub_edit(frame: &mut Frame, app: &App, area: Rect) {
         ("别名过滤", filter),
         ("核心", core),
         ("排序", sort.to_string()),
+        (
+            "累计流量",
+            app.history_sub
+                .get(&sub.id)
+                .map(|(u, d)| format!("↑{}  ↓{}", fmt_bytes(*u), fmt_bytes(*d)))
+                .unwrap_or_else(|| "无".into()),
+        ),
         (
             "本次流量",
             app.sub_traffic
