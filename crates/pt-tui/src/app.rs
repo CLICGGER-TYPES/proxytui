@@ -247,6 +247,7 @@ pub struct App {
     pub traffic: Option<pt_app::traffic::Traffic>,
     pub traffic_rate: (f64, f64),
     pub node_traffic: HashMap<Uuid, (u64, u64)>,
+    pub sub_traffic: HashMap<Uuid, (u64, u64)>,
     pub share_link: String,
     geo_dir: PathBuf,
     geo_rx: Option<mpsc::Receiver<std::result::Result<(), String>>>,
@@ -367,6 +368,7 @@ impl App {
             traffic: None,
             traffic_rate: (0.0, 0.0),
             node_traffic: HashMap::new(),
+            sub_traffic: HashMap::new(),
             share_link: String::new(),
             geo_dir: geo_dir.clone(),
             geo_rx: None,
@@ -2601,9 +2603,18 @@ impl App {
                 if let (Some(node), Some((_, up, down))) =
                     (self.active_node, self.last_traffic_sample)
                 {
+                    let du = t.upload.saturating_sub(up);
+                    let dd = t.download.saturating_sub(down);
                     let gained = self.node_traffic.entry(node).or_insert((0, 0));
-                    gained.0 += t.upload.saturating_sub(up);
-                    gained.1 += t.download.saturating_sub(down);
+                    gained.0 += du;
+                    gained.1 += dd;
+                    if let Some(n) = self.nodes.iter().find(|n| n.id == node) {
+                        if let pt_core::NodeSource::Subscription { sub_id, .. } = &n.source {
+                            let sub = self.sub_traffic.entry(*sub_id).or_insert((0, 0));
+                            sub.0 += du;
+                            sub.1 += dd;
+                        }
+                    }
                 }
                 if let Some((at, up, down)) = self.last_traffic_sample {
                     let dt = at.elapsed().as_secs_f64().max(0.1);

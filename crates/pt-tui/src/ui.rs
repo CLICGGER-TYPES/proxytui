@@ -1258,6 +1258,13 @@ fn draw_sub_edit(frame: &mut Frame, app: &App, area: Rect) {
         ("核心", core),
         ("排序", sort.to_string()),
         (
+            "本次流量",
+            app.sub_traffic
+                .get(&sub.id)
+                .map(|(u, d)| format!("↑{}  ↓{}", fmt_bytes(*u), fmt_bytes(*d)))
+                .unwrap_or_else(|| "无".into()),
+        ),
+        (
             "备注",
             if sub.memo.is_empty() {
                 "无".into()

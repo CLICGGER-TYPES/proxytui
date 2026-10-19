@@ -5,6 +5,21 @@ use std::process::Command;
 
 const SCHEMA: &str = "org.gnome.system.proxy";
 
+/// 把 "http host" 这类逻辑键映射到 (schema, key)。
+fn target(key: &str) -> (&'static str, &'static str) {
+    match key {
+        "mode" => (SCHEMA, "mode"),
+        "ignore-hosts" => (SCHEMA, "ignore-hosts"),
+        "http host" => ("org.gnome.system.proxy.http", "host"),
+        "http port" => ("org.gnome.system.proxy.http", "port"),
+        "https host" => ("org.gnome.system.proxy.https", "host"),
+        "https port" => ("org.gnome.system.proxy.https", "port"),
+        "socks host" => ("org.gnome.system.proxy.socks", "host"),
+        "socks port" => ("org.gnome.system.proxy.socks", "port"),
+        _ => (SCHEMA, "mode"),
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Backup {
     mode: String,
@@ -122,11 +137,9 @@ impl SystemProxy {
 }
 
 fn get(key: &str) -> Result<String> {
-    let parts: Vec<&str> = key.split(' ').collect();
-    let mut args = vec!["get", SCHEMA];
-    args.extend(parts);
+    let (schema, name) = target(key);
     let out = Command::new("gsettings")
-        .args(&args)
+        .args(["get", schema, name])
         .output()
         .context("执行 gsettings get 失败")?;
     if !out.status.success() {
@@ -136,12 +149,9 @@ fn get(key: &str) -> Result<String> {
 }
 
 fn set_raw(key: &str, value: &str) -> Result<()> {
-    let parts: Vec<&str> = key.split(' ').collect();
-    let mut args = vec!["set", SCHEMA];
-    args.extend(parts);
-    args.push(value);
+    let (schema, name) = target(key);
     let out = Command::new("gsettings")
-        .args(&args)
+        .args(["set", schema, name, value])
         .output()
         .context("执行 gsettings set 失败")?;
     if !out.status.success() {
@@ -151,9 +161,7 @@ fn set_raw(key: &str, value: &str) -> Result<()> {
 }
 
 fn set(key: &str, value: &str) -> Result<()> {
-    let parts: Vec<&str> = key.split(' ').collect();
-    let mut args = vec!["set", SCHEMA];
-    args.extend(parts);
+    let (schema, name) = target(key);
     // 字符串值按 GVariant 语法加引号；数字不加
     let quoted;
     let v = if value.parse::<u32>().is_ok() || value == "true" || value == "false" {
@@ -162,9 +170,8 @@ fn set(key: &str, value: &str) -> Result<()> {
         quoted = format!("'{value}'");
         &quoted
     };
-    args.push(v);
     let out = Command::new("gsettings")
-        .args(&args)
+        .args(["set", schema, name, v])
         .output()
         .context("执行 gsettings set 失败")?;
     if !out.status.success() {

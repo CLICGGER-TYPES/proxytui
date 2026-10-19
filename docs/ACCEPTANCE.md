@@ -15,6 +15,7 @@
 | 备份 | `proxytui backup` | 非空 db |
 | 导出 | `proxytui export` | 至少 1 条链接 |
 | 下载测速 | `proxytui speed` | 输出 MB/s（网络异常时 warn） |
+| GNOME 系统代理 | `dbus-run-session -- proxytui selftest proxy` | `PROXY SELFTEST PASS` |
 
 ## 手动
 
@@ -49,7 +50,7 @@
 - [ ] 分类页：基础/网络/路由/DNS/TUN/测速/高级，`Tab` 切换两栏
 - [ ] TUN 开关/栈/MTU 生效（root 下 `ip link` 出现 tun 设备）
 - [ ] 端口、并发、UDP、局域网、认证、网卡编辑后配置生效
-- [ ] 系统代理：自动/清除/不改变
+- [x] 系统代理：自动/清除/不改变（VM 内 gsettings/dconf 自检通过）
 - [ ] `Ctrl+U` 清空输入
 
 ### 测速与连接

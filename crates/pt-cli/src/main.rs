@@ -59,6 +59,11 @@ enum Cmd {
     Daemon,
     /// 打印 systemd user service 模板
     Service,
+    /// 自检（目前支持 proxy）
+    Selftest {
+        /// proxy
+        what: String,
+    },
 
     /// 输出当前选中节点的 core 配置（调试用）
     Render {
@@ -93,6 +98,7 @@ fn main() -> Result<()> {
         Cmd::GeoUpdate => geo_update(),
         Cmd::Daemon => daemon(),
         Cmd::Service => service(),
+        Cmd::Selftest { what } => selftest(&what),
         Cmd::Render { core, node } => render(&core, node.as_deref()),
         Cmd::Edit { node } => edit(&node),
         Cmd::Doctor => doctor(),
@@ -382,6 +388,62 @@ fn daemon() -> Result<()> {
         }
     }
     sup.stop().ok();
+    Ok(())
+}
+
+fn gs_get(key: &str) -> Result<String> {
+    let (schema, name) = match key {
+        "mode" | "ignore-hosts" => ("org.gnome.system.proxy", key),
+        "http host" => ("org.gnome.system.proxy.http", "host"),
+        "http port" => ("org.gnome.system.proxy.http", "port"),
+        "https host" => ("org.gnome.system.proxy.https", "host"),
+        "https port" => ("org.gnome.system.proxy.https", "port"),
+        "socks host" => ("org.gnome.system.proxy.socks", "host"),
+        "socks port" => ("org.gnome.system.proxy.socks", "port"),
+        other => anyhow::bail!("unknown gsettings key: {other}"),
+    };
+    let out = std::process::Command::new("gsettings")
+        .args(["get", schema, name])
+        .output()?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn selftest(what: &str) -> Result<()> {
+    match what {
+        "proxy" => {
+            if !pt_app::SystemProxy::available() {
+                println!("UNAVAILABLE: gsettings / org.gnome.system.proxy not usable");
+                return Ok(());
+            }
+            let cache = dirs::cache_dir()
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                .join("proxytui");
+            let proxy = pt_app::SystemProxy::new(cache);
+            let before = gs_get("mode")?;
+            println!("before mode: {before}");
+            proxy.enable(
+                "127.0.0.1",
+                7890,
+                &["localhost".to_string(), "127.0.0.1".to_string()],
+            )?;
+            let mode = gs_get("mode")?;
+            let host = gs_get("http host")?;
+            let port = gs_get("http port")?;
+            let ignore = gs_get("ignore-hosts")?;
+            println!("enabled: mode={mode} host={host} port={port} ignore={ignore}");
+            proxy.disable()?;
+            let after = gs_get("mode")?;
+            println!("after mode: {after}");
+            if !mode.contains("manual") || !host.contains("127.0.0.1") || port != "7890" {
+                anyhow::bail!("proxy self-test failed");
+            }
+            if after != before {
+                anyhow::bail!("proxy restore failed: {before} -> {after}");
+            }
+            println!("PROXY SELFTEST PASS");
+        }
+        other => anyhow::bail!("unknown selftest: {other}"),
+    }
     Ok(())
 }
 

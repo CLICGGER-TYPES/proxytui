@@ -62,6 +62,17 @@ echo "== data =="
 LINKS="$("$BIN" export 2>/dev/null | grep -cE '^[a-z0-9+]+://')"
 [ "$LINKS" -gt 0 ] && ok "export $LINKS links" || bad "export produced no links"
 
+echo "== gnome proxy (optional) =="
+if command -v dbus-run-session >/dev/null && gsettings list-keys org.gnome.system.proxy >/dev/null 2>&1; then
+  if dbus-run-session -- "$BIN" selftest proxy 2>/dev/null | grep -q 'PROXY SELFTEST PASS'; then
+    ok "gnome proxy enable/restore"
+  else
+    bad "gnome proxy selftest"
+  fi
+else
+  warn "gsettings schema unavailable, skip proxy selftest"
+fi
+
 echo "== speed (optional) =="
 if [ -n "$SB" ]; then
   if "$BIN" speed "$SB" 2>/dev/null | grep -q 'MB/s'; then
