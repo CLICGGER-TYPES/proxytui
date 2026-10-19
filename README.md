@@ -10,7 +10,10 @@
 - 分组过滤：全部 / 按订阅 / 本地节点
 - 连接管理：配置校验 → 启动 → 端口探活，失败自动回滚
 - TUN 模式与系统代理（GNOME）
-- 实时日志、TCP 延迟测速、订阅更新
+- 真实代理测速（临时 core 实例走完整链路）、TCP 批量测速
+- 订阅自动更新（到期后台拉取，不阻塞界面）
+- 状态栏累计流量与活动连接数（sing-box / mihomo 的 clash API）
+- 实时日志
 - 订阅更新保护：编辑过的节点不会被覆盖
 
 ## 安装
@@ -46,6 +49,7 @@ proxytui                 # 启动 TUI
 proxytui import <url>    # 导入订阅
 proxytui import <file>   # 导入本地文件
 proxytui list            # 列出节点
+proxytui test <name> [--core xray]  # 真实代理测速
 proxytui edit <name>     # 用 $EDITOR 编辑节点 JSON
 proxytui doctor          # 环境自检
 ```
@@ -97,6 +101,7 @@ crates/pt-cli    二进制入口
 
 - 仅 Linux 测试；Windows/macOS 未适配
 - SSR 仅 mihomo 支持；WireGuard 未实现
-- 测速为 TCP 握手延迟，非真实代理延迟
-- Xray 的 TUN 入站尚未验证
-- 订阅自动更新定时器尚未实现（手动 `u` 更新）
+- TUN 已实测：sing-box（tun0）、Xray（xray-tun）、mihomo（Meta）
+- `T` 批量测速仍为 TCP 握手延迟；`t` 为真实代理延迟
+- 状态栏只有连接数，尚无逐条连接列表；Xray 无 clash API，不显示流量
+- 订阅自动更新在 TUI 运行期间生效，间隔 20 秒检查一次

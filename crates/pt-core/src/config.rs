@@ -51,6 +51,12 @@ pub fn singbox_config(node: &Node, s: &Settings) -> Result<String> {
             "final": final_out,
             "auto_detect_interface": true,
         },
+        "experimental": {
+            "clash_api": {
+                "external_controller": format!("127.0.0.1:{}", s.api_port),
+                "secret": "",
+            },
+        },
     });
 
     serde_json::to_string_pretty(&config).map_err(Error::Json)
@@ -619,6 +625,11 @@ pub fn mihomo_config(node: &Node, s: &Settings) -> Result<String> {
     );
     root.insert("log-level".into(), json!(s.log_level));
     root.insert("ipv6".into(), json!(true));
+    root.insert(
+        "external-controller".into(),
+        json!(format!("127.0.0.1:{}", s.api_port)),
+    );
+    root.insert("secret".into(), json!(""));
     root.insert("proxies".into(), json!([proxy]));
     root.insert(
         "proxy-groups".into(),

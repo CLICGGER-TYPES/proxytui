@@ -2,8 +2,11 @@ pub mod fetch;
 pub mod proxy;
 pub mod store;
 pub mod supervisor;
+pub mod tester;
+pub mod traffic;
 
 pub use fetch::{Fetcher, TrafficInfo};
 pub use proxy::SystemProxy;
 pub use store::{MergeStats, Store};
 pub use supervisor::{CoreSpec, Supervisor};
+pub use tester::real_test;

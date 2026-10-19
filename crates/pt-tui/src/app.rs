@@ -4,8 +4,9 @@ use pt_core::config::singbox_config;
 use pt_core::link::parse_link;
 use pt_core::settings::{CoreKind, Settings};
 use pt_core::{Node, Protocol, Subscription};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -22,6 +23,11 @@ pub enum Mode {
 pub enum InputKind {
     Import,
     Search,
+}
+
+pub struct AutoEvent {
+    pub sub_id: Uuid,
+    pub result: std::result::Result<pt_app::MergeStats, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +63,12 @@ pub struct App {
     pub show_logs: bool,
     pub proxy: SystemProxy,
     pub pending_delete: Option<Uuid>,
+    pub traffic: Option<pt_app::traffic::Traffic>,
+    last_traffic_poll: Instant,
+    auto_tx: mpsc::Sender<AutoEvent>,
+    auto_rx: mpsc::Receiver<AutoEvent>,
+    auto_inflight: HashSet<Uuid>,
+    last_auto_tick: Instant,
 }
 
 impl App {
@@ -72,6 +84,7 @@ impl App {
         let cache_dir = dirs::cache_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("proxytui");
+        let (auto_tx, auto_rx) = mpsc::channel();
         let mut app = Self {
             store,
             supervisor: None,
@@ -96,6 +109,12 @@ impl App {
             show_logs: true,
             proxy: SystemProxy::new(cache_dir),
             pending_delete: None,
+            traffic: None,
+            last_traffic_poll: Instant::now(),
+            auto_tx,
+            auto_rx,
+            auto_inflight: HashSet::new(),
+            last_auto_tick: Instant::now(),
         };
         app.rebuild_visible();
         app.init_supervisor();
@@ -270,6 +289,7 @@ impl App {
             sup.stop().ok();
         }
         self.proxy.disable().ok();
+        self.traffic = None;
         self.running = false;
         self.active_node = None;
         self.set_status("已断开");
@@ -418,6 +438,10 @@ impl App {
     }
 
     pub fn cycle_core(&mut self) {
+        // 切换内核前先停掉旧实例，避免端口冲突与残留进程
+        if self.running {
+            self.disconnect();
+        }
         let all = CoreKind::all();
         let idx = all.iter().position(|c| *c == self.settings.core).unwrap_or(0);
         self.settings.core = all[(idx + 1) % all.len()];
@@ -434,23 +458,89 @@ impl App {
         ));
     }
 
+    /// 真实代理测速：临时起一个 core 实例，通过节点请求 test_url。
     pub fn test_selected(&mut self) {
         let Some(node) = self.selected_node().cloned() else {
             return;
         };
-        let start = Instant::now();
-        let result = std::net::TcpStream::connect_timeout(
-            &format!("{}:{}", node.server, node.port)
-                .parse()
-                .unwrap_or_else(|_| "127.0.0.1:1".parse().unwrap()),
-            Duration::from_secs(4),
-        )
-        .map(|_| start.elapsed().as_millis() as u32)
-        .ok();
-        self.latency.insert(node.id, result);
+        let result = pt_app::tester::real_test(&node, &self.settings, self.settings.core);
         match result {
-            Some(ms) => self.set_status(format!("{}: {} ms", node.name, ms)),
-            None => self.set_error(format!("{}: 连接超时", node.name)),
+            Ok(ms) => {
+                self.latency.insert(node.id, Some(ms));
+                self.set_status(format!("{}: {} ms（真实请求）", node.name, ms));
+            }
+            Err(e) => {
+                self.latency.insert(node.id, None);
+                self.set_error(format!("{}: {e}", node.name));
+            }
+        }
+    }
+
+    /// 订阅自动更新：定时检查到期订阅，后台线程拉取，主线程只收结果。
+    pub fn tick(&mut self) {
+        while let Ok(ev) = self.auto_rx.try_recv() {
+            self.auto_inflight.remove(&ev.sub_id);
+            match ev.result {
+                Ok(stats) => {
+                    let _ = self.reload();
+                    self.set_status(format!(
+                        "自动更新订阅: +{} ~{} 保留{} -{}",
+                        stats.added, stats.updated, stats.preserved, stats.removed
+                    ));
+                }
+                Err(e) => {
+                    if let Some(sub) = self.subscriptions.iter_mut().find(|s| s.id == ev.sub_id) {
+                        sub.last_error = Some(e.clone());
+                        let _ = self.store.upsert_subscription(sub);
+                    }
+                    self.set_error(format!("自动更新失败: {e}"));
+                }
+            }
+        }
+
+        if self.last_traffic_poll.elapsed() >= Duration::from_secs(1) {
+            self.last_traffic_poll = Instant::now();
+            self.traffic = if self.running
+                && matches!(self.settings.core, CoreKind::SingBox | CoreKind::Mihomo)
+            {
+                pt_app::traffic::snapshot(self.settings.api_port)
+            } else {
+                None
+            };
+        }
+
+        if self.last_auto_tick.elapsed() < Duration::from_secs(20) {
+            return;
+        }
+        self.last_auto_tick = Instant::now();
+
+        let now = chrono::Utc::now();
+        let due: Vec<Subscription> = self
+            .subscriptions
+            .iter()
+            .filter(|s| {
+                s.enabled
+                    && s.auto_update_hours > 0
+                    && !self.auto_inflight.contains(&s.id)
+                    && s.last_updated
+                        .map(|t| (now - t).num_hours() >= s.auto_update_hours as i64)
+                        .unwrap_or(true)
+            })
+            .cloned()
+            .collect();
+
+        for sub in due {
+            self.auto_inflight.insert(sub.id);
+            let tx = self.auto_tx.clone();
+            let data_dir = self.data_dir.clone();
+            let timeout = Duration::from_secs(self.settings.fetch_timeout_secs);
+            std::thread::spawn(move || {
+                let result = update_subscription_worker(&data_dir, &sub, timeout);
+                let _ = tx.send(AutoEvent {
+                    sub_id: sub.id,
+                    result,
+                });
+            });
         }
     }
 
@@ -488,6 +578,33 @@ impl App {
             self.set_error(format!("保存设置失败: {e}"));
         }
     }
+}
+
+fn update_subscription_worker(
+    data_dir: &PathBuf,
+    sub: &Subscription,
+    timeout: Duration,
+) -> std::result::Result<pt_app::MergeStats, String> {
+    let mut store =
+        Store::open(data_dir.join("proxytui.db")).map_err(|e| format!("打开数据库失败: {e}"))?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let fetcher = Fetcher::new(timeout).map_err(|e| e.to_string())?;
+    let parsed = rt
+        .block_on(fetcher.fetch_and_parse(&sub.url, sub.user_agent.as_deref()))
+        .map_err(|e| e.to_string())?;
+    let mut updated = sub.clone();
+    updated.node_count = parsed.nodes.len();
+    updated.last_updated = Some(chrono::Utc::now());
+    updated.last_error = None;
+    store
+        .upsert_subscription(&updated)
+        .map_err(|e| e.to_string())?;
+    store
+        .apply_subscription(&updated, parsed.nodes)
+        .map_err(|e| e.to_string())
 }
 
 impl Default for App {

@@ -28,6 +28,14 @@ enum Cmd {
     },
     /// 列出已保存的节点
     List,
+    /// 真实代理测速（临时 core 实例）
+    Test {
+        /// 节点名称或 ID 前缀
+        node: String,
+        /// 指定 core: sing-box | xray | mihomo
+        #[arg(long)]
+        core: Option<String>,
+    },
     /// 输出当前选中节点的 core 配置（调试用）
     Render {
         /// sing-box | xray
@@ -49,6 +57,7 @@ fn main() -> Result<()> {
         Cmd::Run => pt_tui::run(),
         Cmd::Import { source, name } => import(&source, name.as_deref()),
         Cmd::List => list(),
+        Cmd::Test { node, core } => test(&node, core.as_deref()),
         Cmd::Render { core } => render(&core),
         Cmd::Edit { node } => edit(&node),
         Cmd::Doctor => doctor(),
@@ -130,6 +139,35 @@ fn list() -> Result<()> {
             n.server,
             n.port
         );
+    }
+    Ok(())
+}
+
+fn test(target: &str, core: Option<&str>) -> Result<()> {
+    let store = open_store()?;
+    let mut settings = store.settings()?;
+    if let Some(c) = core {
+        settings.core = match c {
+            "xray" => pt_core::settings::CoreKind::Xray,
+            "mihomo" => pt_core::settings::CoreKind::Mihomo,
+            _ => pt_core::settings::CoreKind::SingBox,
+        };
+    }
+    let nodes = store.nodes()?;
+    let node = nodes
+        .iter()
+        .find(|n| n.name == target || n.id.to_string().starts_with(target))
+        .with_context(|| format!("找不到节点: {target}"))?
+        .clone();
+    println!(
+        "测试 {} ({}) via {} ...",
+        node.name,
+        node.authority(),
+        settings.core.binary()
+    );
+    match pt_app::tester::real_test(&node, &settings, settings.core) {
+        Ok(ms) => println!("OK {ms} ms"),
+        Err(e) => println!("FAIL {e}"),
     }
     Ok(())
 }

@@ -1,0 +1,130 @@
+use anyhow::{Context, Result, bail};
+use pt_core::Node;
+use pt_core::settings::{CoreKind, Settings};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+use url::Url;
+use uuid::Uuid;
+
+use crate::supervisor::{CoreSpec, Supervisor};
+
+pub fn free_port() -> Result<u16> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    Ok(listener.local_addr()?.port())
+}
+
+/// 用临时 core 实例走一次真实代理请求，返回首字节延迟（毫秒）。
+///
+/// 每个节点独立进程、独立端口，测试完立即回收，不影响正在运行的连接。
+pub fn real_test(node: &Node, settings: &Settings, core: CoreKind) -> Result<u32> {
+    let port = free_port()?;
+    let mut s = settings.clone();
+    s.mixed_port = port;
+    // 测速实例不能接管 TUN
+    s.tun.enabled = false;
+
+    let config = match core {
+        CoreKind::SingBox => pt_core::config::singbox_config(node, &s)?,
+        CoreKind::Xray => pt_core::config::xray_config(node, &s)?,
+        CoreKind::Mihomo => pt_core::config::mihomo_config(node, &s)?,
+    };
+
+    let dir = std::env::temp_dir().join(format!("proxytui-test-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir)?;
+
+    let spec = CoreSpec::detect(core)?;
+    let mut sup = Supervisor::new(spec, &dir);
+
+    let result = (|| -> Result<u32> {
+        sup.write_and_check(&config)?;
+        sup.start()?;
+        if !sup.wait_ready(port, Duration::from_secs(6)) {
+            let tail = sup.logs().join("\n");
+            bail!(
+                "测速 core 未就绪\n{}",
+                tail.chars().take(400).collect::<String>()
+            );
+        }
+        // Xray 的 socks 与 http 分端口；sing-box/mihomo 是 mixed 单端口
+        let http_port = match core {
+            CoreKind::Xray => port + 1,
+            _ => port,
+        };
+        proxy_probe(http_port, &settings.test_url, Duration::from_secs(8))
+            .with_context(|| format!("节点 {} 真实请求失败", node.name))
+    })();
+
+    sup.stop().ok();
+    std::fs::remove_dir_all(&dir).ok();
+    result
+}
+
+/// 通过本地 HTTP 代理探测 URL，返回发出请求到收到响应首行的耗时。
+fn proxy_probe(proxy_port: u16, url: &str, timeout: Duration) -> Result<u32> {
+    let u = Url::parse(url).with_context(|| format!("无效的测速 URL: {url}"))?;
+    let scheme = u.scheme();
+    if scheme != "http" && scheme != "https" {
+        bail!("测速 URL 仅支持 http/https");
+    }
+    let host = u.host_str().context("测速 URL 缺少主机名")?;
+    let port = u
+        .port_or_known_default()
+        .context("测速 URL 缺少端口")?;
+
+    let addr: std::net::SocketAddr = (Ipv4Addr::LOCALHOST, proxy_port).into();
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .with_context(|| format!("连接本地代理 127.0.0.1:{proxy_port} 失败"))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+
+    let request = if scheme == "https" {
+        format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n")
+    } else {
+        let path = match u.query() {
+            Some(q) => format!("{}?{q}", u.path()),
+            None => u.path().to_string(),
+        };
+        let path = if path.is_empty() { "/".to_string() } else { path };
+        format!(
+            "GET {scheme}://{host}:{port}{path} HTTP/1.1\r\nHost: {host}\r\nProxy-Connection: close\r\nUser-Agent: proxytui\r\n\r\n"
+        )
+    };
+
+    let start = Instant::now();
+    stream.write_all(request.as_bytes())?;
+    stream.flush()?;
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader
+        .read_line(&mut status_line)
+        .context("等待代理解析响应超时")?;
+    let elapsed = start.elapsed().as_millis() as u32;
+
+    let code = status_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("")
+        .to_string();
+    if !code.starts_with('2') {
+        bail!("代理返回 {status_line}", status_line = status_line.trim());
+    }
+    Ok(elapsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn free_port_is_usable() {
+        let p = free_port().unwrap();
+        assert!(p > 1024);
+    }
+
+    #[test]
+    fn bad_scheme_rejected() {
+        assert!(proxy_probe(1, "socks://example.com", Duration::from_millis(100)).is_err());
+    }
+}

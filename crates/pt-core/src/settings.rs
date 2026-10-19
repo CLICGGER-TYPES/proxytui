@@ -94,6 +94,9 @@ pub struct Settings {
     pub mode: RouteMode,
     /// 混合入站端口（SOCKS + HTTP）
     pub mixed_port: u16,
+    /// core 控制 API 端口（sing-box clash_api / mihomo external-controller）
+    #[serde(default = "default_api_port")]
+    pub api_port: u16,
     pub allow_lan: bool,
     pub tun: TunSettings,
     pub dns: DnsSettings,
@@ -111,15 +114,20 @@ impl Default for Settings {
             core: CoreKind::SingBox,
             mode: RouteMode::Rule,
             mixed_port: 7890,
+            api_port: 9090,
             allow_lan: false,
             tun: TunSettings::default(),
             dns: DnsSettings::default(),
             log_level: "info".into(),
-            test_url: "https://www.gstatic.com/generate_204".into(),
+            test_url: "http://cp.cloudflare.com/generate_204".into(),
             test_concurrency: 8,
             fetch_timeout_secs: 20,
         }
     }
+}
+
+fn default_api_port() -> u16 {
+    9090
 }
 
 impl Settings {

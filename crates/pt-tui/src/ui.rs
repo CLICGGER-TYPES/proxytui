@@ -47,7 +47,7 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
         .and_then(|id| app.nodes.iter().find(|n| n.id == id))
         .map(|n| n.name.clone())
         .unwrap_or_else(|| "-".into());
-    let line = Line::from(vec![
+    let mut spans = vec![
         state,
         Span::raw("  "),
         Span::styled(active, Style::default().fg(ACCENT)),
@@ -56,10 +56,29 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
             format!("{}:{}", "127.0.0.1", app.settings.mixed_port),
             Style::default().fg(DIM),
         ),
-        Span::raw("  "),
-        Span::styled(&app.status, if app.status_error { Style::default().fg(ERR) } else { Style::default().fg(DIM) }),
-    ]);
-    frame.render_widget(Paragraph::new(line), area);
+    ];
+    if let Some(t) = app.traffic {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            format!(
+                "↑{} ↓{} · {} 连接",
+                fmt_bytes(t.upload),
+                fmt_bytes(t.download),
+                t.connections
+            ),
+            Style::default().fg(OK),
+        ));
+    }
+    spans.push(Span::raw("  "));
+    spans.push(Span::styled(
+        &app.status,
+        if app.status_error {
+            Style::default().fg(ERR)
+        } else {
+            Style::default().fg(DIM)
+        },
+    ));
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -357,6 +376,21 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
         ),
         area,
     );
+}
+
+fn fmt_bytes(n: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n}{}", UNITS[i])
+    } else {
+        format!("{v:.1}{}", UNITS[i])
+    }
 }
 
 fn border_style(focused: bool) -> Style {

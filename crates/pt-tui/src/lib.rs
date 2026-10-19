@@ -28,6 +28,8 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()
             }
         }
 
+        app.tick();
+
         if app.should_quit {
             app.disconnect();
             break;
