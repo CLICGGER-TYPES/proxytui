@@ -6,26 +6,42 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     if app.mode == Mode::Input {
         match key.code {
             KeyCode::Esc => {
-                app.mode = Mode::Normal;
-                if app.input_kind == InputKind::Search {
+                if app.input_kind == InputKind::SettingValue {
+                    app.settings_field = None;
                     app.input.clear();
-                    app.search.clear();
-                    app.rebuild_visible();
+                    app.mode = Mode::Settings;
+                } else {
+                    app.mode = Mode::Normal;
+                    if app.input_kind == InputKind::Search {
+                        app.input.clear();
+                        app.search.clear();
+                        app.rebuild_visible();
+                    }
                 }
             }
             KeyCode::Enter => {
                 let text = app.input.clone();
                 let kind = app.input_kind;
-                app.mode = Mode::Normal;
                 app.input.clear();
                 match kind {
-                    InputKind::Import => app.import(&text),
+                    InputKind::Import => {
+                        app.mode = Mode::Normal;
+                        app.import(&text);
+                    }
                     InputKind::Search => {
+                        app.mode = Mode::Normal;
                         app.search = text;
                         app.selected = 0;
                         app.rebuild_visible();
                     }
-                    InputKind::GroupName => app.submit_group_name(&text),
+                    InputKind::GroupName => {
+                        app.mode = Mode::Normal;
+                        app.submit_group_name(&text);
+                    }
+                    InputKind::SettingValue => {
+                        app.mode = Mode::Settings;
+                        app.apply_setting_input(&text);
+                    }
                 }
             }
             KeyCode::Backspace => {
@@ -76,12 +92,13 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     if app.mode == Mode::Settings {
         match key.code {
             KeyCode::Esc | KeyCode::Char(',') => app.mode = Mode::Normal,
-            KeyCode::Char('c') => app.cycle_core(),
-            KeyCode::Char('t') => app.toggle_tun(),
-            KeyCode::Char('g') => app.toggle_cn_direct(),
-            KeyCode::Char('s') => app.toggle_strategy(),
-            KeyCode::Char('a') => app.toggle_auto_connect(),
-            KeyCode::Char('e') => app.request_edit(),
+            KeyCode::Char('j') | KeyCode::Down => app.settings_down(),
+            KeyCode::Char('k') | KeyCode::Up => app.settings_up(),
+            KeyCode::Char('g') | KeyCode::Home => app.settings_top(),
+            KeyCode::Char('G') | KeyCode::End => app.settings_bottom(),
+            KeyCode::Enter | KeyCode::Char(' ') => app.settings_activate(),
+            KeyCode::Left | KeyCode::Char('h') => app.settings_adjust(-1),
+            KeyCode::Right | KeyCode::Char('l') => app.settings_adjust(1),
             _ => {}
         }
         return;

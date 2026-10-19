@@ -529,12 +529,9 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Mode::Help => (&[("j/k", "滚动"), ("Esc", "关闭")], ""),
         Mode::Settings => (
             &[
-                ("c", "core"),
-                ("s", "策略"),
-                ("t", "TUN"),
-                ("g", "直连"),
-                ("a", "自动连接"),
-                ("e", "编辑"),
+                ("j/k", "选择"),
+                ("Enter", "修改"),
+                ("←/→", "调整"),
                 ("Esc", "关闭"),
             ],
             "",
@@ -607,6 +604,16 @@ fn draw_input(frame: &mut Frame, app: &App) {
             },
             "输入分组名称",
         ),
+        InputKind::SettingValue => {
+            use crate::app::SettingsField::*;
+            match app.settings_field {
+                Some(MixedPort) => (" 设置混合端口 ", "1-65535"),
+                Some(ApiPort) => (" 设置 API 端口 ", "1-65535"),
+                Some(TestUrl) => (" 设置测速 URL ", "http://..."),
+                Some(Concurrency) => (" 设置测速并发 ", "1-32"),
+                _ => (" 设置 ", ""),
+            }
+        }
     };
 
     let line = if app.input.is_empty() {
@@ -690,19 +697,30 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
-    let area = centered(64, 14, area);
-    let text = vec![
-        Line::from(""),
-        Line::from(vec![
-            Span::styled("CORE     ", Style::default().fg(MUTED)),
+    let area = centered(76, 16, area);
+
+    let label = |k: &str| Span::styled(format!(" {}", pad_label(k, 12)), Style::default().fg(MUTED));
+    let onoff = |b: bool| {
+        Span::styled(
+            if b { "开启" } else { "关闭" },
+            Style::default().fg(if b { GREEN } else { MUTED }),
+        )
+    };
+
+    let mut rows: Vec<(String, Vec<Span>)> = Vec::new();
+    rows.push((
+        "内核".into(),
+        vec![
             Span::styled(
-                app.settings.core.binary(),
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                format!("{} {}", app.settings.core.binary(), app.core_version),
+                Style::default().fg(ACCENT),
             ),
-            Span::styled("   c 切换", Style::default().fg(BORDER)),
-        ]),
-        Line::from(vec![
-            Span::styled("策略     ", Style::default().fg(MUTED)),
+            Span::styled("  ←/→ 切换", Style::default().fg(BORDER)),
+        ],
+    ));
+    rows.push((
+        "连接策略".into(),
+        vec![
             Span::styled(
                 match app.settings.connect_strategy {
                     pt_core::settings::ConnectStrategy::Manual => "手动选择",
@@ -710,63 +728,96 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                 },
                 Style::default().fg(ACCENT),
             ),
-            Span::styled("   s 切换", Style::default().fg(BORDER)),
-        ]),
-        Line::from(vec![
-            Span::styled("启动连接 ", Style::default().fg(MUTED)),
+            Span::styled("  ←/→ 切换", Style::default().fg(BORDER)),
+        ],
+    ));
+    rows.push((
+        "启动连接".into(),
+        vec![onoff(app.settings.auto_connect), Span::styled("  ←/→ 切换", Style::default().fg(BORDER))],
+    ));
+    rows.push((
+        "TUN".into(),
+        vec![onoff(app.settings.tun.enabled), Span::styled("  ←/→ 切换", Style::default().fg(BORDER))],
+    ));
+    rows.push((
+        "混合端口".into(),
+        vec![
+            Span::styled(app.settings.mixed_port.to_string(), Style::default().fg(TEXT)),
+            Span::styled("  Enter 编辑  ←/→ 微调", Style::default().fg(BORDER)),
+        ],
+    ));
+    rows.push((
+        "API 端口".into(),
+        vec![
+            Span::styled(app.settings.api_port.to_string(), Style::default().fg(TEXT)),
+            Span::styled("  Enter 编辑  ←/→ 微调", Style::default().fg(BORDER)),
+        ],
+    ));
+    rows.push((
+        "国内直连".into(),
+        vec![
+            onoff(app.settings.routing.cn_direct),
             Span::styled(
-                if app.settings.auto_connect { "自动" } else { "手动" },
-                Style::default().fg(ACCENT),
-            ),
-            Span::styled("   a 切换", Style::default().fg(BORDER)),
-        ]),
-        Line::from(vec![
-            Span::styled("TUN      ", Style::default().fg(MUTED)),
-            Span::styled(
-                if app.settings.tun.enabled { "开启" } else { "关闭" },
-                Style::default().fg(if app.settings.tun.enabled { GREEN } else { MUTED }),
-            ),
-            Span::styled("   t 切换", Style::default().fg(BORDER)),
-        ]),
-        Line::from(vec![
-            Span::styled("端口     ", Style::default().fg(MUTED)),
-            Span::styled(
-                format!("{}  /  API {}", app.settings.mixed_port, app.settings.api_port),
-                Style::default().fg(TEXT),
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled("国内直连 ", Style::default().fg(MUTED)),
-            Span::styled(
-                if app.settings.routing.cn_direct { "开启" } else { "关闭" },
-                Style::default().fg(if app.settings.routing.cn_direct { GREEN } else { MUTED }),
-            ),
-            Span::styled(
-                format!("   自定义规则 {} 条   g 切换", app.settings.routing.rules.len()),
+                format!("  {} 条规则", app.settings.routing.rules.len()),
                 Style::default().fg(BORDER),
             ),
-        ]),
-        Line::from(vec![
-            Span::styled("测速     ", Style::default().fg(MUTED)),
+        ],
+    ));
+    let url = if app.settings.test_url.chars().count() > 36 {
+        format!("{}…", app.settings.test_url.chars().take(35).collect::<String>())
+    } else {
+        app.settings.test_url.clone()
+    };
+    rows.push((
+        "测速 URL".into(),
+        vec![
+            Span::styled(url, Style::default().fg(TEXT)),
+            Span::styled("  Enter 编辑", Style::default().fg(BORDER)),
+        ],
+    ));
+    rows.push((
+        "测速并发".into(),
+        vec![
             Span::styled(
-                format!(
-                    "{}  并发 {}",
-                    app.settings.test_url, app.settings.test_concurrency
-                ),
+                app.settings.test_concurrency.to_string(),
                 Style::default().fg(TEXT),
             ),
-        ]),
-        Line::from(""),
-        Line::from(Span::styled(
-            "e 编辑完整配置   Esc 关闭",
-            Style::default().fg(BORDER),
-        )),
-    ];
+            Span::styled("  Enter 编辑  ←/→ 微调", Style::default().fg(BORDER)),
+        ],
+    ));
+    rows.push((
+        "完整配置".into(),
+        vec![Span::styled("按 Enter 用 $EDITOR 打开", Style::default().fg(BORDER))],
+    ));
+
+    let mut lines = vec![Line::from("")];
+    for (i, (name, value)) in rows.into_iter().enumerate() {
+        let selected = i == app.settings_cursor;
+        let mut spans = vec![
+            Span::styled(
+                if selected { " ▸ " } else { "   " },
+                Style::default().fg(if selected { ACCENT } else { BORDER }),
+            ),
+            label(&name),
+        ];
+        spans.extend(value);
+        let line = Line::from(spans);
+        lines.push(if selected {
+            line.style(Style::default().bg(SURFACE2))
+        } else {
+            line
+        });
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        " j/k 选择   Enter 切换/编辑   ←/→ 调整   Esc 关闭",
+        Style::default().fg(BORDER),
+    )));
 
     frame.render_widget(Clear, area);
     fill(area, frame);
     frame.render_widget(
-        Paragraph::new(text).block(
+        Paragraph::new(lines).block(
             Block::bordered()
                 .border_type(BorderType::Rounded)
                 .title(Span::styled(" 设置 ", Style::default().fg(ACCENT)))
@@ -878,9 +929,9 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         key("/", "搜索节点"),
         Line::from(""),
         section("设置页（, 打开）"),
-        key("c / s / t", "core / 连接策略 / TUN"),
-        key("g / a", "国内直连 / 启动自动连接"),
-        key("e", "编辑完整配置"),
+        key("j / k", "上下选择设置项"),
+        key("Enter", "切换开关 / 编辑数值"),
+        key("← / →", "调整开关、端口、并发"),
         key("Esc", "关闭设置"),
         Line::from(""),
         Line::from(Span::styled(

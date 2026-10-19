@@ -26,7 +26,24 @@ pub enum InputKind {
     Import,
     Search,
     GroupName,
+    SettingValue,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsField {
+    Core,
+    Strategy,
+    AutoConnect,
+    Tun,
+    MixedPort,
+    ApiPort,
+    CnDirect,
+    TestUrl,
+    Concurrency,
+    EditConfig,
+}
+
+pub const SETTINGS_ITEMS: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupOp {
@@ -92,6 +109,8 @@ pub struct App {
     pending_fastest: bool,
     pub sort_latency: bool,
     pub help_scroll: u16,
+    pub settings_cursor: usize,
+    pub settings_field: Option<SettingsField>,
 
     pub mode: Mode,
     pub input_kind: InputKind,
@@ -181,6 +200,8 @@ impl App {
             pending_fastest: false,
             sort_latency: false,
             help_scroll: 0,
+            settings_cursor: 0,
+            settings_field: None,
             mode: Mode::Normal,
             input_kind: InputKind::Import,
             input: String::new(),
@@ -961,6 +982,138 @@ impl App {
         self.pending_delete = None;
         self.pending_group_delete = None;
         self.mode = Mode::Normal;
+    }
+
+    pub fn settings_down(&mut self) {
+        if self.settings_cursor + 1 < SETTINGS_ITEMS {
+            self.settings_cursor += 1;
+        }
+    }
+
+    pub fn settings_up(&mut self) {
+        self.settings_cursor = self.settings_cursor.saturating_sub(1);
+    }
+
+    pub fn settings_top(&mut self) {
+        self.settings_cursor = 0;
+    }
+
+    pub fn settings_bottom(&mut self) {
+        self.settings_cursor = SETTINGS_ITEMS - 1;
+    }
+
+    fn settings_field(&self) -> SettingsField {
+        match self.settings_cursor {
+            0 => SettingsField::Core,
+            1 => SettingsField::Strategy,
+            2 => SettingsField::AutoConnect,
+            3 => SettingsField::Tun,
+            4 => SettingsField::MixedPort,
+            5 => SettingsField::ApiPort,
+            6 => SettingsField::CnDirect,
+            7 => SettingsField::TestUrl,
+            8 => SettingsField::Concurrency,
+            _ => SettingsField::EditConfig,
+        }
+    }
+
+    /// Enter / Space：切换开关，或进入数值编辑。
+    pub fn settings_activate(&mut self) {
+        match self.settings_field() {
+            SettingsField::Core => self.cycle_core(),
+            SettingsField::Strategy => self.toggle_strategy(),
+            SettingsField::AutoConnect => self.toggle_auto_connect(),
+            SettingsField::Tun => self.toggle_tun(),
+            SettingsField::CnDirect => self.toggle_cn_direct(),
+            SettingsField::MixedPort => self.begin_setting_input(SettingsField::MixedPort),
+            SettingsField::ApiPort => self.begin_setting_input(SettingsField::ApiPort),
+            SettingsField::TestUrl => self.begin_setting_input(SettingsField::TestUrl),
+            SettingsField::Concurrency => self.begin_setting_input(SettingsField::Concurrency),
+            SettingsField::EditConfig => self.request_edit(),
+        }
+    }
+
+    /// ←/→ 或 h/l：调整当前项。
+    pub fn settings_adjust(&mut self, delta: i32) {
+        match self.settings_field() {
+            SettingsField::Core => self.cycle_core(),
+            SettingsField::Strategy => self.toggle_strategy(),
+            SettingsField::AutoConnect => self.toggle_auto_connect(),
+            SettingsField::Tun => self.toggle_tun(),
+            SettingsField::CnDirect => self.toggle_cn_direct(),
+            SettingsField::MixedPort => {
+                let v = self.settings.mixed_port as i32 + delta;
+                self.settings.mixed_port = v.clamp(1, 65535) as u16;
+                self.save_settings();
+            }
+            SettingsField::ApiPort => {
+                let v = self.settings.api_port as i32 + delta;
+                self.settings.api_port = v.clamp(1, 65535) as u16;
+                self.save_settings();
+            }
+            SettingsField::Concurrency => {
+                let v = self.settings.test_concurrency as i32 + delta;
+                self.settings.test_concurrency = v.clamp(1, 32) as usize;
+                self.save_settings();
+            }
+            SettingsField::TestUrl | SettingsField::EditConfig => {}
+        }
+    }
+
+    fn begin_setting_input(&mut self, field: SettingsField) {
+        self.settings_field = Some(field);
+        self.input = match field {
+            SettingsField::MixedPort => self.settings.mixed_port.to_string(),
+            SettingsField::ApiPort => self.settings.api_port.to_string(),
+            SettingsField::TestUrl => self.settings.test_url.clone(),
+            SettingsField::Concurrency => self.settings.test_concurrency.to_string(),
+            _ => String::new(),
+        };
+        self.input_kind = InputKind::SettingValue;
+        self.mode = Mode::Input;
+    }
+
+    pub fn apply_setting_input(&mut self, text: &str) {
+        let Some(field) = self.settings_field.take() else {
+            return;
+        };
+        let text = text.trim();
+        match field {
+            SettingsField::MixedPort => match text.parse::<u16>() {
+                Ok(p) if p > 0 => {
+                    self.settings.mixed_port = p;
+                    self.save_settings();
+                    self.set_status(format!("混合端口已设为 {p}"));
+                }
+                _ => self.set_error("端口必须是 1-65535 的数字"),
+            },
+            SettingsField::ApiPort => match text.parse::<u16>() {
+                Ok(p) if p > 0 => {
+                    self.settings.api_port = p;
+                    self.save_settings();
+                    self.set_status(format!("API 端口已设为 {p}"));
+                }
+                _ => self.set_error("端口必须是 1-65535 的数字"),
+            },
+            SettingsField::Concurrency => match text.parse::<usize>() {
+                Ok(n) if (1..=32).contains(&n) => {
+                    self.settings.test_concurrency = n;
+                    self.save_settings();
+                    self.set_status(format!("测速并发已设为 {n}"));
+                }
+                _ => self.set_error("并发必须是 1-32 的数字"),
+            },
+            SettingsField::TestUrl => {
+                if text.is_empty() {
+                    self.set_error("测速 URL 不能为空");
+                } else {
+                    self.settings.test_url = text.to_string();
+                    self.save_settings();
+                    self.set_status("测速 URL 已更新");
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn cycle_core(&mut self) {
