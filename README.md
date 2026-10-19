@@ -70,6 +70,8 @@ proxytui backup <path>   # 备份数据库
 proxytui restore <path>  # 恢复数据库
 proxytui export          # 导出分享链接
 proxytui geo-update      # 更新 Geo 文件与规则集
+proxytui daemon          # 无 TUI 常驻
+proxytui service         # 打印 systemd user service
 proxytui edit <name>     # 用 $EDITOR 编辑节点 JSON
 proxytui doctor          # 环境自检
 ```

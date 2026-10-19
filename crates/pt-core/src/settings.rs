@@ -235,6 +235,14 @@ pub struct Settings {
     pub system_proxy_mode: SystemProxyMode,
     #[serde(default = "default_bypass")]
     pub system_proxy_bypass: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_port: Option<u16>,
+    #[serde(default)]
+    pub sniff: bool,
+    #[serde(default = "default_sniff_types")]
+    pub sniff_types: Vec<String>,
+    #[serde(default)]
+    pub route_only: bool,
     #[serde(default)]
     pub fragment: bool,
     #[serde(default)]
@@ -272,6 +280,10 @@ impl Default for Settings {
             domain_strategy: DomainStrategy::AsIs,
             system_proxy_mode: SystemProxyMode::Auto,
             system_proxy_bypass: default_bypass(),
+            lan_port: None,
+            sniff: false,
+            sniff_types: default_sniff_types(),
+            route_only: false,
             fragment: false,
             geo_update_hours: 0,
             autostart: false,
@@ -282,6 +294,10 @@ impl Default for Settings {
             fetch_timeout_secs: 20,
         }
     }
+}
+
+fn default_sniff_types() -> Vec<String> {
+    vec!["http".into(), "tls".into(), "quic".into()]
 }
 
 fn default_speed_url() -> String {

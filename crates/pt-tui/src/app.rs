@@ -55,6 +55,10 @@ pub enum SettingsField {
     LogLevel,
     BindInterface,
     Udp,
+    LanPort,
+    Sniff,
+    SniffTypes,
+    RouteOnly,
     RouteMode,
     CnDirect,
     BlockAds,
@@ -69,6 +73,7 @@ pub enum SettingsField {
     DnsRemote,
     DnsBootstrap,
     DnsBlockAaaa,
+    Fragment,
     GeoHours,
     GeoUpdate,
     EditConfig,
@@ -120,12 +125,16 @@ impl SettingsCategory {
                 AuthPass,
                 BindInterface,
                 Udp,
+                LanPort,
+                Sniff,
+                SniffTypes,
+                RouteOnly,
             ],
             Self::Route => &[RouteMode, CnDirect, BlockAds, Rules, DomainStrategy],
             Self::Dns => &[DnsEnabled, DnsDirect, DnsRemote, DnsBootstrap, DnsBlockAaaa],
             Self::Tun => &[Tun, TunStack, TunMtu],
             Self::Test => &[TestUrl, Concurrency],
-            Self::Advanced => &[LogLevel, GeoHours, GeoUpdate, EditConfig],
+            Self::Advanced => &[LogLevel, Fragment, GeoHours, GeoUpdate, EditConfig],
         }
     }
 }
@@ -824,7 +833,6 @@ impl App {
         }
         self.proxy.disable().ok();
         self.traffic = None;
-        let _ = self.store.meta_set("last_node", "");
         self.running = false;
         self.active_node = None;
         self.set_status("已断开");
@@ -1512,6 +1520,32 @@ impl App {
             SettingsField::LogLevel => self.cycle_log_level(),
             SettingsField::BindInterface => self.begin_setting_input(SettingsField::BindInterface),
             SettingsField::Udp => self.toggle_udp(),
+            SettingsField::Sniff => {
+                self.settings.sniff = !self.settings.sniff;
+                self.save_settings();
+            }
+            SettingsField::RouteOnly => {
+                self.settings.route_only = !self.settings.route_only;
+                self.save_settings();
+            }
+            SettingsField::Fragment => {
+                self.settings.fragment = !self.settings.fragment;
+                self.save_settings();
+            }
+            SettingsField::LanPort => self.begin_setting_input(SettingsField::LanPort),
+            SettingsField::Sniff => {
+                self.settings.sniff = !self.settings.sniff;
+                self.save_settings();
+            }
+            SettingsField::SniffTypes => self.begin_setting_input(SettingsField::SniffTypes),
+            SettingsField::RouteOnly => {
+                self.settings.route_only = !self.settings.route_only;
+                self.save_settings();
+            }
+            SettingsField::Fragment => {
+                self.settings.fragment = !self.settings.fragment;
+                self.save_settings();
+            }
             SettingsField::DnsEnabled => {
                 self.settings.dns.enabled = !self.settings.dns.enabled;
                 self.save_settings();
@@ -1555,6 +1589,32 @@ impl App {
             SettingsField::LogLevel => self.cycle_log_level(),
             SettingsField::BindInterface => self.begin_setting_input(SettingsField::BindInterface),
             SettingsField::Udp => self.toggle_udp(),
+            SettingsField::Sniff => {
+                self.settings.sniff = !self.settings.sniff;
+                self.save_settings();
+            }
+            SettingsField::RouteOnly => {
+                self.settings.route_only = !self.settings.route_only;
+                self.save_settings();
+            }
+            SettingsField::Fragment => {
+                self.settings.fragment = !self.settings.fragment;
+                self.save_settings();
+            }
+            SettingsField::LanPort => self.begin_setting_input(SettingsField::LanPort),
+            SettingsField::Sniff => {
+                self.settings.sniff = !self.settings.sniff;
+                self.save_settings();
+            }
+            SettingsField::SniffTypes => self.begin_setting_input(SettingsField::SniffTypes),
+            SettingsField::RouteOnly => {
+                self.settings.route_only = !self.settings.route_only;
+                self.save_settings();
+            }
+            SettingsField::Fragment => {
+                self.settings.fragment = !self.settings.fragment;
+                self.save_settings();
+            }
             SettingsField::DnsEnabled => {
                 self.settings.dns.enabled = !self.settings.dns.enabled;
                 self.save_settings();
@@ -1611,6 +1671,12 @@ impl App {
             SettingsField::DnsRemote => self.settings.dns.remote.clone(),
             SettingsField::DnsBootstrap => self.settings.dns.bootstrap.clone(),
             SettingsField::GeoHours => self.settings.geo_update_hours.to_string(),
+            SettingsField::LanPort => self
+                .settings
+                .lan_port
+                .map(|p| p.to_string())
+                .unwrap_or_default(),
+            SettingsField::SniffTypes => self.settings.sniff_types.join(","),
             _ => String::new(),
         };
         self.input_kind = InputKind::SettingValue;
@@ -1693,6 +1759,36 @@ impl App {
                 self.settings.dns.bootstrap = text.to_string();
                 self.save_settings();
                 self.set_status("Bootstrap DNS 已更新");
+            }
+            SettingsField::LanPort => {
+                if text.is_empty() {
+                    self.settings.lan_port = None;
+                    self.save_settings();
+                    self.set_status("局域网端口已关闭");
+                } else {
+                    match text.parse::<u16>() {
+                        Ok(p) if p > 0 => {
+                            self.settings.lan_port = Some(p);
+                            self.save_settings();
+                            self.set_status(format!("局域网端口已设为 {p}"));
+                        }
+                        _ => self.set_error("局域网端口必须是 1-65535"),
+                    }
+                }
+            }
+            SettingsField::SniffTypes => {
+                let types: Vec<String> = text
+                    .split(',')
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| ["http", "tls", "quic"].contains(&s.as_str()))
+                    .collect();
+                if types.is_empty() {
+                    self.set_error("探测类型只支持 http/tls/quic");
+                } else {
+                    self.settings.sniff_types = types;
+                    self.save_settings();
+                    self.set_status("探测类型已更新");
+                }
             }
             SettingsField::GeoHours => match text.trim().parse::<u32>() {
                 Ok(h) => {

@@ -741,6 +741,8 @@ fn draw_input(frame: &mut Frame, app: &App) {
                 Some(Concurrency) => (" 设置测速并发 ", "1-32"),
                 Some(DnsBootstrap) => (" 设置 Bootstrap DNS ", "可为空，例如 223.5.5.5"),
                 Some(GeoHours) => (" Geo 自动更新间隔 ", "小时，0=关闭"),
+                Some(LanPort) => (" 局域网端口 ", "留空关闭"),
+                Some(SniffTypes) => (" 探测类型 ", "http,tls,quic"),
                 _ => (" 设置 ", ""),
             }
         }
@@ -1452,6 +1454,26 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                 ],
             ),
             Udp => ("UDP".into(), vec![onoff(app.settings.udp), Span::styled("  ←/→（Xray）", Style::default().fg(BORDER))]),
+            LanPort => (
+                "局域网端口".into(),
+                vec![
+                    Span::styled(
+                        app.settings.lan_port.map(|p| p.to_string()).unwrap_or_else(|| "关闭".into()),
+                        Style::default().fg(TEXT),
+                    ),
+                    edit(),
+                ],
+            ),
+            Sniff => ("流量探测".into(), vec![onoff(app.settings.sniff), adj()]),
+            SniffTypes => (
+                "探测类型".into(),
+                vec![
+                    Span::styled(app.settings.sniff_types.join(","), Style::default().fg(TEXT)),
+                    edit(),
+                ],
+            ),
+            RouteOnly => ("仅限路由".into(), vec![onoff(app.settings.route_only), Span::styled("  ←/→（Xray）", Style::default().fg(BORDER))]),
+            Fragment => ("分片".into(), vec![onoff(app.settings.fragment), Span::styled("  ←/→（sing-box）", Style::default().fg(BORDER))]),
             RouteMode => (
                 "路由模式".into(),
                 vec![

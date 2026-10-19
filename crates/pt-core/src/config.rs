@@ -8,6 +8,9 @@ pub fn singbox_config(node: &Node, s: &Settings) -> Result<String> {
     if let Some(iface) = s.bind_interface.as_deref().filter(|x| !x.is_empty()) {
         outbound["bind_interface"] = json!(iface);
     }
+    if s.fragment && outbound.get("tls").is_some() {
+        outbound["tls"]["fragment"] = json!(true);
+    }
 
     let mut mixed = json!({
         "type": "mixed",
@@ -23,6 +26,21 @@ pub fn singbox_config(node: &Node, s: &Settings) -> Result<String> {
     }
     let mut inbounds = vec![mixed];
 
+    if let Some(lan_port) = s.lan_port {
+        let mut lan = json!({
+            "type": "mixed",
+            "tag": "lan-in",
+            "listen": "0.0.0.0",
+            "listen_port": lan_port,
+        });
+        if let (Some(user), Some(pass)) = (
+            s.auth_user.as_deref().filter(|x| !x.is_empty()),
+            s.auth_pass.as_deref().filter(|x| !x.is_empty()),
+        ) {
+            lan["users"] = json!([{ "username": user, "password": pass }]);
+        }
+        inbounds.push(lan);
+    }
     if s.tun.enabled {
         inbounds.push(json!({
             "type": "tun",
@@ -390,6 +408,11 @@ pub fn xray_config(node: &Node, s: &Settings) -> Result<String> {
             "tag": "socks-in",
             "listen": s.listen_addr(),
             "port": s.mixed_port,
+            "sniffing": {
+                "enabled": s.sniff,
+                "destOverride": s.sniff_types,
+                "routeOnly": s.route_only
+            },
             "protocol": "socks",
             "settings": {
                 "udp": s.udp,
@@ -404,6 +427,11 @@ pub fn xray_config(node: &Node, s: &Settings) -> Result<String> {
             "tag": "http-in",
             "listen": s.listen_addr(),
             "port": http_port,
+            "sniffing": {
+                "enabled": s.sniff,
+                "destOverride": s.sniff_types,
+                "routeOnly": s.route_only
+            },
             "protocol": "http",
             "settings": {
                 "accounts": s.auth_user.as_ref().map(|u| vec![json!({
@@ -413,6 +441,22 @@ pub fn xray_config(node: &Node, s: &Settings) -> Result<String> {
             }
         }),
     ];
+    if let Some(lan_port) = s.lan_port {
+        inbounds.push(json!({
+            "tag": "lan-socks",
+            "listen": "0.0.0.0",
+            "port": lan_port,
+            "protocol": "socks",
+            "settings": {
+                "udp": s.udp,
+                "auth": if s.auth_user.is_some() { "password" } else { "noauth" },
+                "accounts": s.auth_user.as_ref().map(|u| vec![json!({
+                    "user": u,
+                    "pass": s.auth_pass.clone().unwrap_or_default()
+                })]).unwrap_or_default()
+            }
+        }));
+    }
     if s.tun.enabled {
         inbounds.push(json!({
             "tag": "tun-in",
@@ -909,7 +953,11 @@ fn split_suffix(d: &str) -> String {
 }
 
 fn singbox_route(s: &Settings) -> (Vec<Value>, Vec<Value>) {
-    let mut rules = vec![json!({ "ip_is_private": true, "outbound": "direct" })];
+    let mut rules = Vec::new();
+    if s.sniff {
+        rules.push(json!({ "action": "sniff" }));
+    }
+    rules.push(json!({ "ip_is_private": true, "outbound": "direct" }));
     let mut sets: Vec<Value> = Vec::new();
     let dir = std::path::Path::new(&s.ruleset_dir);
     let cn_sets = s.routing.cn_direct

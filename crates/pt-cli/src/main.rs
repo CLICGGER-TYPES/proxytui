@@ -55,6 +55,10 @@ enum Cmd {
     Export,
     /// 更新 Xray geo 文件和 sing-box 规则集
     GeoUpdate,
+    /// 无 TUI 常驻运行（systemd 用）
+    Daemon,
+    /// 打印 systemd user service 模板
+    Service,
 
     /// 输出当前选中节点的 core 配置（调试用）
     Render {
@@ -87,6 +91,8 @@ fn main() -> Result<()> {
         Cmd::Restore { path } => restore(&path),
         Cmd::Export => export(),
         Cmd::GeoUpdate => geo_update(),
+        Cmd::Daemon => daemon(),
+        Cmd::Service => service(),
         Cmd::Render { core, node } => render(&core, node.as_deref()),
         Cmd::Edit { node } => edit(&node),
         Cmd::Doctor => doctor(),
@@ -311,6 +317,80 @@ fn export() -> Result<()> {
         }
     }
     eprintln!("没有原始分享链接的节点: {missing}");
+    Ok(())
+}
+
+fn daemon() -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let store = open_store()?;
+    let settings = settings_with_rulesets(&store)?;
+    let last = store
+        .meta_get("last_node")?
+        .and_then(|s| uuid::Uuid::parse_str(s.trim()).ok())
+        .context("没有上次连接的节点，请先在 TUI 里连接一次")?;
+    let nodes = store.nodes()?;
+    let node = nodes
+        .iter()
+        .find(|n| n.id == last)
+        .context("上次的节点已不存在")?;
+
+    let config = match settings.core {
+        pt_core::settings::CoreKind::SingBox => {
+            pt_core::config::singbox_config(node, &settings)?
+        }
+        pt_core::settings::CoreKind::Xray => pt_core::config::xray_config(node, &settings)?,
+        pt_core::settings::CoreKind::Mihomo => {
+            pt_core::config::mihomo_config(node, &settings)?
+        }
+    };
+    let run_dir = dirs::cache_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("proxytui/run");
+    let spec = pt_app::CoreSpec::detect(settings.core)?;
+    let mut sup = pt_app::Supervisor::new(spec, &run_dir);
+    if settings.core == pt_core::settings::CoreKind::Xray {
+        let g = pt_app::geo::geo_dir(&settings.ruleset_dir);
+        if pt_app::geo::has_xray_geo(&g) {
+            sup.set_envs(vec![("XRAY_LOCATION_ASSET".into(), g.to_string_lossy().to_string())]);
+        }
+    }
+    sup.write_and_check(&config)?;
+    sup.start()?;
+    if !sup.wait_ready(settings.mixed_port, std::time::Duration::from_secs(8)) {
+        anyhow::bail!("core 启动后端口未就绪");
+    }
+    println!(
+        "proxytui daemon: {} on 127.0.0.1:{}",
+        node.name, settings.mixed_port
+    );
+
+    let running = Arc::new(AtomicBool::new(true));
+    let r = running.clone();
+    let _ = ctrlc::set_handler(move || {
+        r.store(false, Ordering::Relaxed);
+    });
+    while running.load(Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if !sup.is_running() {
+            eprintln!("core exited, restarting...");
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            if let Err(e) = sup.start() {
+                eprintln!("restart failed: {e:#}");
+            }
+        }
+    }
+    sup.stop().ok();
+    Ok(())
+}
+
+fn service() -> Result<()> {
+    let bin = std::env::current_exe()?;
+    println!(
+        "[Unit]\nDescription=proxytui\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nExecStart={} daemon\nRestart=on-failure\nRestartSec=3\nEnvironment=RUST_LOG=info\n\n[Install]\nWantedBy=default.target",
+        bin.display()
+    );
     Ok(())
 }
 
