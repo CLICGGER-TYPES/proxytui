@@ -1138,6 +1138,16 @@ fn parse_domain_entry(raw: &str) -> Option<DomainEntry> {
     Some(DomainEntry::Suffix(split_suffix(&d)))
 }
 
+/// rule-set 标签在 sing-box 里必须唯一：自定义规则与内置开关可能引用同一个集合。
+fn push_set_once(sets: &mut Vec<Value>, set: Value, tag: &str) {
+    let exists = sets
+        .iter()
+        .any(|x| x.get("tag").and_then(|t| t.as_str()) == Some(tag));
+    if !exists {
+        sets.push(set);
+    }
+}
+
 fn singbox_route(s: &Settings) -> (Vec<Value>, Vec<Value>) {
     let mut rules = Vec::new();
     if s.sniff {
@@ -1266,25 +1276,37 @@ fn singbox_route(s: &Settings) -> (Vec<Value>, Vec<Value>) {
     }
 
     // 广告拦截在自定义规则之后、“绕过大陆”之前
-    let ads_path = dir.join("geosite-ads.srs");
+    let ads_path = dir.join("geosite-category-ads-all.srs");
     if s.routing.block_ads && ads_path.exists() {
-        sets.push(json!({
-            "type": "local", "tag": "geosite-ads", "format": "binary",
-            "path": ads_path.to_string_lossy()
-        }));
-        rules.push(json!({ "rule_set": ["geosite-ads"], "outbound": "block" }));
+        push_set_once(
+            &mut sets,
+            json!({
+                "type": "local", "tag": "geosite-category-ads-all", "format": "binary",
+                "path": ads_path.to_string_lossy()
+            }),
+            "geosite-category-ads-all",
+        );
+        rules.push(json!({ "rule_set": ["geosite-category-ads-all"], "outbound": "block" }));
     }
 
     // 自定义规则优先于“绕过大陆”，允许用户覆盖国内域名/IP 的处理
     if cn_sets {
-        sets.push(json!({
-            "type": "local", "tag": "geosite-cn", "format": "binary",
-            "path": dir.join("geosite-cn.srs").to_string_lossy()
-        }));
-        sets.push(json!({
-            "type": "local", "tag": "geoip-cn", "format": "binary",
-            "path": dir.join("geoip-cn.srs").to_string_lossy()
-        }));
+        push_set_once(
+            &mut sets,
+            json!({
+                "type": "local", "tag": "geosite-cn", "format": "binary",
+                "path": dir.join("geosite-cn.srs").to_string_lossy()
+            }),
+            "geosite-cn",
+        );
+        push_set_once(
+            &mut sets,
+            json!({
+                "type": "local", "tag": "geoip-cn", "format": "binary",
+                "path": dir.join("geoip-cn.srs").to_string_lossy()
+            }),
+            "geoip-cn",
+        );
         rules.push(json!({ "rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct" }));
     }
 
@@ -1575,6 +1597,45 @@ mod routing_tests {
         let mh = mihomo_config(&node, &s).unwrap();
         assert!(mh.contains("DOMAIN-KEYWORD,ads,REJECT"));
     }
+
+    /// 自定义规则和内置开关引用同一个 geosite 时，rule-set 标签不能重复。
+    #[test]
+    fn rule_set_tags_are_unique() {
+        let dir = std::path::PathBuf::from("target/test-rulesets");
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in [
+            "geosite-cn.srs",
+            "geoip-cn.srs",
+            "geosite-category-ads-all.srs",
+        ] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        let mut s = Settings::default();
+        s.ruleset_dir = dir.to_string_lossy().to_string();
+        s.routing.cn_direct = true;
+        s.routing.block_ads = true;
+        s.routing.rules.push(crate::settings::RouteRule {
+            name: "大陆直连预设".into(),
+            enabled: true,
+            action: RouteAction::Direct,
+            domains: vec!["geosite:cn".into()],
+            ip_cidrs: vec!["geoip:cn".into()],
+            ports: vec![],
+            process: None,
+        });
+        let node = crate::link::parse_link("trojan://pw@example.com:443#n")
+            .unwrap()
+            .remove(0);
+        let sb: Value = serde_json::from_str(&singbox_config(&node, &s).unwrap()).unwrap();
+        let tags: Vec<&str> = sb["route"]["rule_set"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x["tag"].as_str())
+            .collect();
+        let unique: std::collections::HashSet<&&str> = tags.iter().collect();
+        assert_eq!(tags.len(), unique.len(), "rule-set tag 重复: {tags:?}");
+    }
 }
 
 #[cfg(test)]
@@ -1585,6 +1646,7 @@ mod domain_rule_tests {
     fn domain_formats_map_to_all_cores() {
         let mut s = Settings::default();
         s.routing.cn_direct = false;
+        s.routing.rules.clear();
         s.routing.rules.push(crate::settings::RouteRule {
             name: "formats".into(),
             enabled: true,

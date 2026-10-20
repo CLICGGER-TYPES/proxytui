@@ -2,8 +2,9 @@ use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::time::Duration;
 
+// 与 geosite:category-ads-all 规则共用同一个文件，避免两套命名重复下载。
 const ADS: (&str, &[&str]) = (
-    "geosite-ads.srs",
+    "geosite-category-ads-all.srs",
     &[
         "https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-category-ads-all.srs",
         "https://gh-proxy.com/https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",

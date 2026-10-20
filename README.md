@@ -14,11 +14,13 @@
 - 连接策略：手动选择 / 自动最快（设置页 基础 → 连接策略）
 - 路由：域名规则支持 `domain:` / `full:` / `keyword:` / `regexp:` / `geosite:` / 通配符，自动去重并转小写，按需下载 geosite 规则集
 - 设置页进入“自定义规则”管理，支持 规则/全局/直连 三种模式、绕过大陆、域名/IP/端口/进程规则（直连/代理/阻断），规则可排序、启停
-  - 自定义规则优先于“绕过大陆”，可覆盖国内域名/IP
+  - 首次启动自带“广告拦截”规则（`geosite:category-ads-all`），页面不再是空的
+  - 路由页 `n` 打开内置预设：私网直连 / 本机域名 / 大陆直连 / 广告拦截 / 苹果 / 微软 / 电报 / OpenAI，`Enter` 一键添加
+  - 自定义规则优先于“绕过大陆”，可覆盖国内域名/IP；重复引用同一 geosite 时自动去重 rule-set 标签
   - 规则编辑用 `$EDITOR` 打开单条 JSON
 - DNS：直连 / 远程 DoH / Bootstrap / 阻止 AAAA / 并行查询 / 乐观缓存 / Fake-IP（TUN+绕过大陆）
 - mihomo：sniffer 流量探测
-- Geo：Xray geoip.dat/geosite.dat 自动下载与定时更新；sing-box rule-set 同步更新
+- Geo：Xray geoip.dat/geosite.dat 自动下载与定时更新；sing-box rule-set 同步更新，广告规则集启动时后台预取
 - 内核自动更新：检测 sing-box / Xray / mihomo 上游 release 版本，一键下载替换（备份 + 校验 + 失败回滚），启动时自动检查
 - 局域网端口默认 `2080`（三内核均监听 `0.0.0.0:2080`，改为留空即关闭）
 - 连接管理：配置校验 → 启动 → 端口探活，失败自动回滚

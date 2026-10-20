@@ -27,6 +27,7 @@ pub enum Mode {
     Connections,
     Share,
     ChainPick,
+    PresetPick,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,6 +267,7 @@ pub struct App {
     pub share_link: String,
     pub chain_target: usize,
     pub chain_cursor: usize,
+    pub preset_cursor: usize,
     geo_dir: PathBuf,
     geo_rx: Option<mpsc::Receiver<std::result::Result<(), String>>>,
     geo_inflight: bool,
@@ -311,10 +313,12 @@ impl App {
                 ruleset_error = Some(e.to_string());
             }
         }
-        if settings.routing.block_ads {
-            if let Err(e) = pt_app::ruleset::ensure_ads(&ruleset_dir) {
-                ruleset_error = Some(e.to_string());
-            }
+        // 广告规则集后台预取：打开“广告拦截”或添加广告预设时无需等待下载。
+        {
+            let dir = ruleset_dir.clone();
+            std::thread::spawn(move || {
+                let _ = pt_app::ruleset::ensure_ads(&dir);
+            });
         }
         let run_dir = cache_dir.join("run");
         let last_node = store
@@ -396,6 +400,7 @@ impl App {
             share_link: String::new(),
             chain_target: 0,
             chain_cursor: 0,
+            preset_cursor: 0,
             geo_dir: geo_dir.clone(),
             geo_rx: None,
             geo_inflight: false,
@@ -2097,6 +2102,39 @@ impl App {
                 if enabled { "已启用" } else { "已禁用" }
             ));
         }
+    }
+
+    /// 打开内置预设列表（路由页 n）。
+    pub fn open_preset_pick(&mut self) {
+        self.preset_cursor = 0;
+        self.mode = Mode::PresetPick;
+    }
+
+    pub fn preset_move(&mut self, delta: isize) {
+        let len = pt_core::presets::PRESETS.len();
+        if len == 0 {
+            return;
+        }
+        let next = self.preset_cursor as isize + delta;
+        self.preset_cursor = next.clamp(0, len as isize - 1) as usize;
+    }
+
+    pub fn preset_apply(&mut self) {
+        let Some(preset) = pt_core::presets::PRESETS.get(self.preset_cursor) else {
+            self.mode = Mode::Routing;
+            return;
+        };
+        let rule = preset.to_rule();
+        let name = rule.name.clone();
+        self.settings.routing.rules.push(rule);
+        self.routing_cursor = self.settings.routing.rules.len() - 1;
+        self.save_settings();
+        self.mode = Mode::Routing;
+        self.set_status(format!("已添加预设规则: {name}"));
+    }
+
+    pub fn preset_cancel(&mut self) {
+        self.mode = Mode::Routing;
     }
 
     pub fn routing_new(&mut self) {

@@ -52,6 +52,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Connections => draw_connections(frame, app, area),
         Mode::Share => draw_share(frame, app, area),
         Mode::ChainPick => draw_chain_pick(frame, app, area),
+        Mode::PresetPick => draw_preset_pick(frame, app, area),
         Mode::PickGroup => draw_pick_group(frame, app, area),
         Mode::Normal => {}
     }
@@ -615,6 +616,10 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ],
             "",
         ),
+        Mode::PresetPick => (
+            &[("j/k", "选择"), ("Enter", "添加预设"), ("Esc", "返回")],
+            "",
+        ),
         Mode::SubEdit => (
             &[
                 ("j/k", "选择"),
@@ -627,7 +632,8 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Mode::Routing => (
             &[
                 ("j/k", "选择"),
-                ("n", "新建"),
+                ("n", "预设"),
+                ("N", "新建"),
                 ("e", "编辑"),
                 ("Space", "启停"),
                 ("J/K", "排序"),
@@ -887,12 +893,17 @@ fn draw_routing(frame: &mut Frame, app: &App, area: Rect) {
                 )),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "按 n 新建；规则从上到下匹配，可覆盖“绕过大陆”",
+                    "按 n 从内置预设添加（私网/大陆/广告/苹果/微软/电报/OpenAI），N 新建空白规则",
                     Style::default().fg(BORDER),
                 )),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "j/k 选择  n 新建  e 编辑  Space 启停  J/K 排序  d 删除  Esc 返回",
+                    "规则从上到下匹配，可覆盖“绕过大陆”与“广告拦截”开关",
+                    Style::default().fg(BORDER),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "j/k 选择  n 预设  N 新建  e 编辑  Space 启停  J/K 排序  d 删除  Esc 返回",
                     Style::default().fg(BORDER),
                 )),
             ])
@@ -984,6 +995,54 @@ fn draw_chain_pick(frame: &mut Frame, app: &App, area: Rect) {
         .highlight_style(Style::default().bg(SURFACE2))
         .highlight_symbol("▸ ");
     let mut state = ListState::default().with_selected(Some(app.chain_cursor));
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_preset_pick(frame: &mut Frame, app: &App, area: Rect) {
+    let height = area.height.saturating_sub(4).clamp(10, 24);
+    let area = centered(86, height, area);
+
+    let items: Vec<ListItem> = pt_core::presets::PRESETS
+        .iter()
+        .map(|p| {
+            let (action, color) = match p.action {
+                pt_core::settings::RouteAction::Direct => ("DIRECT", GREEN),
+                pt_core::settings::RouteAction::Proxy => ("PROXY", ACCENT),
+                pt_core::settings::RouteAction::Block => ("BLOCK", RED),
+            };
+            let conds: Vec<String> = p
+                .domains
+                .iter()
+                .chain(p.ip_cidrs.iter())
+                .map(|s| s.to_string())
+                .collect();
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{:<14}", p.name), Style::default().fg(TEXT)),
+                Span::styled(format!("{:<8}", action), Style::default().fg(color)),
+                Span::styled(conds.join(","), Style::default().fg(MUTED)),
+            ]))
+        })
+        .collect();
+
+    frame.render_widget(Clear, area);
+    fill(area, frame);
+    let list = List::new(items)
+        .block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title(Line::from(vec![
+                    Span::styled(
+                        " 内置预设规则 ",
+                        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled("Enter 添加 · Esc 返回 ", Style::default().fg(MUTED)),
+                ]))
+                .border_style(Style::default().fg(ACCENT))
+                .padding(Padding::horizontal(1)),
+        )
+        .highlight_style(Style::default().bg(SURFACE2))
+        .highlight_symbol("▸ ");
+    let mut state = ListState::default().with_selected(Some(app.preset_cursor));
     frame.render_stateful_widget(list, area, &mut state);
 }
 
@@ -1889,7 +1948,8 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         Line::from(""),
         section("路由页（设置页 → 自定义规则）"),
         key("j / k / g / G", "选择规则"),
-        key("n / e", "新建 / 编辑规则（表单）"),
+        key("n", "从内置预设添加（大陆直连/广告拦截/苹果/微软/电报/OpenAI…）"),
+        key("N / e", "新建空白规则 / 编辑规则（表单）"),
         key("E", "用 JSON 编辑规则"),
         key("Space", "启用 / 禁用"),
         key("J / K", "下移 / 上移规则"),

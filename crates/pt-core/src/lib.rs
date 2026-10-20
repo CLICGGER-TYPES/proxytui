@@ -2,6 +2,7 @@ pub mod config;
 pub mod error;
 pub mod link;
 pub mod model;
+pub mod presets;
 pub mod settings;
 pub mod sub;
 pub mod util;

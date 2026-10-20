@@ -208,7 +208,8 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Char('E') => app.routing_edit_json(),
             KeyCode::Char('c') => app.toggle_cn_direct(),
             KeyCode::Char('b') => app.toggle_block_ads(),
-            KeyCode::Char('n') => app.routing_new(),
+            KeyCode::Char('n') => app.open_preset_pick(),
+            KeyCode::Char('N') => app.routing_new(),
             KeyCode::Char('d') => app.routing_delete(),
             KeyCode::Char(' ') => app.routing_toggle(),
             KeyCode::Char('J') => app.routing_move(1),
@@ -240,6 +241,17 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     app.settings_adjust(-1);
                 }
             }
+            _ => {}
+        }
+        return;
+    }
+
+    if app.mode == Mode::PresetPick {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => app.preset_cancel(),
+            KeyCode::Char('j') | KeyCode::Down => app.preset_move(1),
+            KeyCode::Char('k') | KeyCode::Up => app.preset_move(-1),
+            KeyCode::Enter => app.preset_apply(),
             _ => {}
         }
         return;

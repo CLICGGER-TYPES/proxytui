@@ -161,9 +161,23 @@ impl Default for RoutingSettings {
             cn_direct: true,
             block_ads: false,
             final_action: RouteAction::Proxy,
-            rules: Vec::new(),
+            rules: default_route_rules(),
         }
     }
+}
+
+/// 首次启动就存在的默认规则：广告拦截。
+/// 私网直连由各内核配置内置（ip_is_private / geoip:private），不在这里重复。
+pub fn default_route_rules() -> Vec<RouteRule> {
+    vec![RouteRule {
+        name: "广告拦截".into(),
+        enabled: true,
+        action: RouteAction::Block,
+        domains: vec!["geosite:category-ads-all".into()],
+        ip_cidrs: Vec::new(),
+        ports: Vec::new(),
+        process: None,
+    }]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
