@@ -2,84 +2,67 @@ use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::time::Duration;
 
-// 与 geosite:category-ads-all 规则共用同一个文件，避免两套命名重复下载。
-const ADS: (&str, &[&str]) = (
-    "geosite-category-ads-all.srs",
-    &[
-        "https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-category-ads-all.srs",
-        "https://gh-proxy.com/https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
-        "https://ghproxy.net/https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
-    ],
-);
-
-const FILES: &[(&str, &[&str])] = &[
-    (
-        "geosite-cn.srs",
-        &[
-            "https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-cn.srs",
-            "https://gh-proxy.com/https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
-            "https://ghproxy.net/https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
-            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
-        ],
-    ),
-    (
-        "geoip-cn.srs",
-        &[
-            "https://cdn.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set/geoip-cn.srs",
-            "https://gh-proxy.com/https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
-            "https://ghproxy.net/https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
-            "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
-        ],
-    ),
-];
-
-/// 确保 sing-box 的 CN rule-set 已缓存。返回是否可用。
-pub fn ensure_ads(dir: &Path) -> Result<bool> {
-    ensure_files(dir, &[ADS])
+/// 规则集来源：SagerNet 的 geosite / geoip rule-set 分支（上游每日重新生成）。
+fn urls_for(kind: &str, name: &str) -> Vec<String> {
+    let file = format!("{kind}-{name}.srs");
+    vec![
+        format!("https://cdn.jsdelivr.net/gh/SagerNet/sing-{kind}@rule-set/{file}"),
+        format!("https://gh-proxy.com/https://raw.githubusercontent.com/SagerNet/sing-{kind}/rule-set/{file}"),
+        format!("https://ghproxy.net/https://raw.githubusercontent.com/SagerNet/sing-{kind}/rule-set/{file}"),
+        format!("https://raw.githubusercontent.com/SagerNet/sing-{kind}/rule-set/{file}"),
+    ]
 }
 
+/// 确保一个 rule-set 文件存在；`force` 时无论是否已有都重新下载。
+pub fn ensure_srs(dir: &Path, kind: &str, name: &str, force: bool) -> Result<bool> {
+    ensure_srs_proxied(dir, kind, name, force, None)
+}
+
+/// `proxy` 形如 `http://127.0.0.1:7890`；有代理时走代理下载。
+pub fn ensure_srs_proxied(
+    dir: &Path,
+    kind: &str,
+    name: &str,
+    force: bool,
+    proxy: Option<&str>,
+) -> Result<bool> {
+    let name = name.trim().to_ascii_lowercase();
+    if name.is_empty() {
+        return Ok(false);
+    }
+    let file = format!("{kind}-{name}.srs");
+    ensure_one(dir, &file, &urls_for(kind, &name), force, proxy)
+}
+
+/// 确保 sing-box 的 CN rule-set 已缓存。返回是否可用。
 pub fn ensure_cn(dir: &Path) -> Result<bool> {
-    ensure_files(dir, FILES)
+    ensure_srs(dir, "geosite", "cn", false)?;
+    ensure_srs(dir, "geoip", "cn", false)
+}
+
+pub fn ensure_ads(dir: &Path) -> Result<bool> {
+    ensure_srs(dir, "geosite", "category-ads-all", false)
 }
 
 /// 按需下载任意 geosite 规则集（geosite-<name>.srs）。
 pub fn ensure_geosite(dir: &Path, name: &str) -> Result<bool> {
-    let name = name.trim().to_ascii_lowercase();
-    if name.is_empty() || name == "cn" {
+    if name.trim().is_empty() || name.eq_ignore_ascii_case("cn") {
         return Ok(false);
     }
-    let file = format!("geosite-{name}.srs");
-    if dir.join(&file).metadata().map(|m| m.len() > 0).unwrap_or(false) {
-        return Ok(true);
-    }
-    let urls = vec![
-        format!("https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/{file}"),
-        format!("https://gh-proxy.com/https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{file}"),
-        format!("https://ghproxy.net/https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{file}"),
-        format!("https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{file}"),
-    ];
-    ensure_one(dir, &file, &urls)
+    ensure_srs(dir, "geosite", name, false)
 }
 
-fn ensure_files(dir: &Path, files: &[(&str, &[&str])]) -> Result<bool> {
+fn ensure_one(
+    dir: &Path,
+    name: &str,
+    urls: &[String],
+    force: bool,
+    proxy: Option<&str>,
+) -> Result<bool> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("创建 ruleset 目录失败: {}", dir.display()))?;
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
-    let _ = rt;
-    for (name, urls) in files {
-        let owned: Vec<String> = urls.iter().map(|u| u.to_string()).collect();
-        ensure_one(dir, name, &owned)?;
-    }
-    Ok(true)
-}
-
-fn ensure_one(dir: &Path, name: &str, urls: &[String]) -> Result<bool> {
     let dest = dir.join(name);
-    if dest.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+    if !force && dest.metadata().map(|m| m.len() > 0).unwrap_or(false) {
         return Ok(true);
     }
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -87,7 +70,7 @@ fn ensure_one(dir: &Path, name: &str, urls: &[String]) -> Result<bool> {
         .build()?;
     let mut last_err = None;
     for url in urls {
-        match rt.block_on(download(url)) {
+        match rt.block_on(download(url, proxy)) {
             Ok(bytes) if bytes.len() > 32 => {
                 let tmp = dir.join(format!("{name}.tmp"));
                 std::fs::write(&tmp, &bytes)?;
@@ -104,10 +87,12 @@ fn ensure_one(dir: &Path, name: &str, urls: &[String]) -> Result<bool> {
     )
 }
 
-async fn download(url: &str) -> Result<Vec<u8>> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(25))
-        .build()?;
+async fn download(url: &str, proxy: Option<&str>) -> Result<Vec<u8>> {
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(120));
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(reqwest::Proxy::all(proxy)?);
+    }
+    let client = builder.build()?;
     let resp = client.get(url).send().await?;
     if !resp.status().is_success() {
         bail!("HTTP {}", resp.status());

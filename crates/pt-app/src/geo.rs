@@ -21,12 +21,56 @@ pub fn geo_dir(ruleset_dir: &str) -> PathBuf {
         .join("geo")
 }
 
+/// 上游最新 release 的发布时间（Unix 秒）。用于判断本地 geo 是否已是最新。
+pub fn release_published_at() -> Option<i64> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    rt.block_on(async {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .user_agent("proxytui/0.1")
+            .build()
+            .ok()?;
+        let resp = client
+            .get("https://api.github.com/repos/Loyalsoldier/v2ray-rules-dat/releases/latest")
+            .send()
+            .await
+            .ok()?;
+        let v: serde_json::Value = resp.json().await.ok()?;
+        let text = v["published_at"].as_str()?;
+        chrono::DateTime::parse_from_rfc3339(text)
+            .ok()
+            .map(|d| d.timestamp())
+    })
+}
+
+/// 本地 geo 两文件中最旧的修改时间（Unix 秒）。
+pub fn local_geo_mtime(dir: &Path) -> Option<i64> {
+    let mut oldest: Option<i64> = None;
+    for name in ["geoip.dat", "geosite.dat"] {
+        let modified = std::fs::metadata(dir.join(name)).ok()?.modified().ok()?;
+        let secs = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs() as i64;
+        oldest = Some(oldest.map_or(secs, |o: i64| o.min(secs)));
+    }
+    oldest
+}
+
 pub fn has_xray_geo(dir: &Path) -> bool {
     dir.join("geoip.dat").is_file() && dir.join("geosite.dat").is_file()
 }
 
 /// 下载/更新 Xray geoip.dat 与 geosite.dat。
 pub fn ensure_xray_geo(dir: &Path, force: bool) -> Result<()> {
+    ensure_xray_geo_proxied(dir, force, None)
+}
+
+/// `proxy` 形如 `http://127.0.0.1:7890`；有代理时走代理下载（v2rayN 的「更新走代理」）。
+pub fn ensure_xray_geo_proxied(dir: &Path, force: bool, proxy: Option<&str>) -> Result<()> {
     if !force && has_xray_geo(dir) {
         return Ok(());
     }
@@ -44,7 +88,7 @@ pub fn ensure_xray_geo(dir: &Path, force: bool) -> Result<()> {
         let mut last_err = None;
         let mut saved = false;
         for url in urls {
-            match rt.block_on(download(url)) {
+            match rt.block_on(download(url, proxy)) {
                 Ok(bytes) if bytes.len() > 1024 => {
                     let tmp = dir.join(format!("{name}.tmp"));
                     std::fs::write(&tmp, &bytes)?;
@@ -63,10 +107,13 @@ pub fn ensure_xray_geo(dir: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
-async fn download(url: &str) -> Result<Vec<u8>> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(90))
-        .build()?;
+async fn download(url: &str, proxy: Option<&str>) -> Result<Vec<u8>> {
+    // .dat 有 16MB，弱网/镜像慢时 90s 远远不够。
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(600));
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(reqwest::Proxy::all(proxy)?);
+    }
+    let client = builder.build()?;
     let resp = client.get(url).send().await?;
     if !resp.status().is_success() {
         bail!("HTTP {}", resp.status());

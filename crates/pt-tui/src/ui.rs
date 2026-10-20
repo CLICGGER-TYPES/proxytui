@@ -1739,7 +1739,12 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
             ),
             GeoUpdate => (
                 "更新 Geo".into(),
-                vec![Span::styled("Enter 立即下载", Style::default().fg(BORDER))],
+                vec![
+                    Span::styled(
+                        format!("Enter 立即下载 · 上次 {}", app.geo_last_update_text()),
+                        Style::default().fg(BORDER),
+                    ),
+                ],
             ),
             CoreUpdate => {
                 let outdated: Vec<String> = app

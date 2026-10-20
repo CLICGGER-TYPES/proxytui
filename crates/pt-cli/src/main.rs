@@ -672,13 +672,13 @@ fn geo_update() -> Result<()> {
     let store = open_store()?;
     let settings = settings_with_rulesets(&store)?;
     let dir = pt_app::geo::geo_dir(&settings.ruleset_dir);
-    println!("更新 Xray geo 文件到 {} ...", dir.display());
-    pt_app::geo::ensure_xray_geo(&dir, true)?;
-    println!("Xray geo: ok");
     let ruleset = std::path::PathBuf::from(&settings.ruleset_dir);
-    pt_app::ruleset::ensure_cn(&ruleset)?;
-    pt_app::ruleset::ensure_ads(&ruleset)?;
-    println!("sing-box rule sets: ok");
+    println!("更新 Geo 与规则集 → {} / {} ...", dir.display(), ruleset.display());
+    let report = pt_app::assets::update_all(&dir, &ruleset, &settings, true, None);
+    println!("{}", report.summary());
+    if !report.ok() {
+        bail!("部分数据更新失败");
+    }
     Ok(())
 }
 

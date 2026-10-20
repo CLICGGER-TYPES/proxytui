@@ -87,6 +87,20 @@ pub const PRESETS: &[RulePreset] = &[
         ip_cidrs: &[],
     },
     RulePreset {
+        name: "私有域名直连",
+        note: "geosite:private，局域网/内网域名",
+        action: RouteAction::Direct,
+        domains: &["geosite:private"],
+        ip_cidrs: &[],
+    },
+    RulePreset {
+        name: "Google 走代理",
+        note: "geosite:google（v2rayN 白名单同款）",
+        action: RouteAction::Proxy,
+        domains: &["geosite:google"],
+        ip_cidrs: &[],
+    },
+    RulePreset {
         name: "电报走代理",
         note: "geosite:telegram",
         action: RouteAction::Proxy,

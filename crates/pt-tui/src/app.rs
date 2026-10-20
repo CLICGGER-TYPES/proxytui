@@ -269,7 +269,7 @@ pub struct App {
     pub chain_cursor: usize,
     pub preset_cursor: usize,
     geo_dir: PathBuf,
-    geo_rx: Option<mpsc::Receiver<std::result::Result<(), String>>>,
+    geo_rx: Option<mpsc::Receiver<std::result::Result<String, String>>>,
     geo_inflight: bool,
     last_geo_check: Instant,
     last_traffic_sample: Option<(Instant, u64, u64)>,
@@ -781,30 +781,18 @@ impl App {
         self.connect_selected();
     }
 
+    /// 连接/测速前补齐当前配置引用到的所有 rule-set（geosite + geoip）。
     fn ensure_rule_sets(&self) -> Result<()> {
         let dir = PathBuf::from(&self.settings.ruleset_dir);
-        if self.settings.routing.cn_direct {
-            pt_app::ruleset::ensure_cn(&dir)?;
-        }
-        if self.settings.routing.block_ads {
-            pt_app::ruleset::ensure_ads(&dir)?;
-        }
-        let mut names: HashSet<String> = HashSet::new();
-        for rule in &self.settings.routing.rules {
-            if !rule.enabled {
-                continue;
-            }
-            for d in &rule.domains {
-                let d = d.trim().to_ascii_lowercase();
-                if let Some(name) = d.strip_prefix("geosite:") {
-                    if name != "cn" {
-                        names.insert(name.to_string());
-                    }
-                }
+        let wanted = pt_app::assets::required_sets(&self.settings);
+        let mut failures: Vec<String> = Vec::new();
+        for (kind, name) in wanted {
+            if let Err(e) = pt_app::ruleset::ensure_srs(&dir, &kind, &name, false) {
+                failures.push(format!("{kind}-{name}: {e:#}"));
             }
         }
-        for name in names {
-            pt_app::ruleset::ensure_geosite(&dir, &name)?;
+        if !failures.is_empty() {
+            bail!("规则集下载失败: {}", failures.join("; "));
         }
         Ok(())
     }
@@ -908,6 +896,10 @@ impl App {
             "已连接: {}  ({}:{})",
             node.name, "127.0.0.1", self.settings.mixed_port
         ));
+        // core 起来后代理可用：若之前 Geo 还没下成功，这次走代理补下。
+        if !pt_app::geo::has_xray_geo(&self.geo_dir) {
+            self.maybe_update_geo(false);
+        }
         Ok(())
     }
 
@@ -1314,6 +1306,17 @@ impl App {
             .unwrap_or(0)
     }
 
+    /// 上次 Geo/规则集更新时间（本地时区，显示用）。
+    pub fn geo_last_update_text(&self) -> String {
+        let ts = self.geo_last_update();
+        if ts == 0 {
+            return "从未更新".into();
+        }
+        chrono::DateTime::from_timestamp(ts as i64, 0)
+            .map(|d| d.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| "未知".into())
+    }
+
     fn apply_geo_env(&mut self) {
         if !pt_app::geo::has_xray_geo(&self.geo_dir) {
             return;
@@ -1343,15 +1346,24 @@ impl App {
             return;
         }
 
+        // 到期时也会进入更新；是否真的重下由资源层判断（上游发布没变就跳过）。
+        // 只有手动“更新 Geo”才强制重下。
         let dir = self.geo_dir.clone();
+        let ruleset_dir = PathBuf::from(&self.settings.ruleset_dir);
+        let settings = self.settings.clone();
+        // 与 v2rayN 一致：已连接时走本地代理下载，避免直连 GitHub 超时。
+        let proxy = self
+            .running
+            .then(|| format!("http://127.0.0.1:{}", self.settings.mixed_port));
         let data_dir = self.data_dir.clone();
         let (tx, rx) = mpsc::channel();
         self.geo_rx = Some(rx);
         self.geo_inflight = true;
-        self.set_status("正在更新 Geo 文件…");
+        self.set_status("正在更新 Geo 与规则集…");
         std::thread::spawn(move || {
-            let result = pt_app::geo::ensure_xray_geo(&dir, force).map_err(|e| format!("{e:#}"));
-            if result.is_ok() {
+            let report =
+                pt_app::assets::update_all(&dir, &ruleset_dir, &settings, force, proxy.as_deref());
+            if report.geo_ok {
                 if let Ok(store) = Store::open(data_dir.join("proxytui.db")) {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -1360,6 +1372,11 @@ impl App {
                     let _ = store.meta_set("geo_last_update", &now.to_string());
                 }
             }
+            let result = if report.ok() {
+                Ok(report.summary())
+            } else {
+                Err(report.summary())
+            };
             let _ = tx.send(result);
         });
     }
@@ -2799,14 +2816,14 @@ impl App {
 
         if let Some(rx) = self.geo_rx.take() {
             match rx.try_recv() {
-                Ok(Ok(())) => {
+                Ok(Ok(msg)) => {
                     self.geo_inflight = false;
                     self.apply_geo_env();
-                    self.set_status("Geo 文件已更新");
+                    self.set_status(msg);
                 }
                 Ok(Err(e)) => {
                     self.geo_inflight = false;
-                    self.set_error(format!("Geo 更新失败: {e}"));
+                    self.set_error(e);
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     self.geo_rx = Some(rx);
