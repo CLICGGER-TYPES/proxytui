@@ -289,6 +289,13 @@ pub struct App {
     pub test_total: usize,
     pub test_ok: usize,
     test_rx: Option<mpsc::Receiver<TestEvent>>,
+    tcping_rx: Option<mpsc::Receiver<(Uuid, Option<u32>)>>,
+    tcping_total: usize,
+    tcping_ok: usize,
+    tcping_done: usize,
+    /// 单节点 tcping 时记录 (名字, 结果)，用于给出可读结果
+    tcping_single: Option<(String, Option<u32>)>,
+    tcping_started: Instant,
     pub pending_edit: Option<EditTarget>,
     last_traffic_poll: Instant,
     auto_tx: mpsc::Sender<AutoEvent>,
@@ -440,6 +447,12 @@ impl App {
             test_total: 0,
             test_ok: 0,
             test_rx: None,
+            tcping_rx: None,
+            tcping_total: 0,
+            tcping_ok: 0,
+            tcping_done: 0,
+            tcping_single: None,
+            tcping_started: Instant::now(),
             pending_edit: None,
             last_traffic_poll: Instant::now(),
             auto_tx,
@@ -2895,20 +2908,10 @@ impl App {
             self.set_error("这是订阅信息条目，不能测速");
             return;
         }
-        let timeout = Duration::from_millis(1500);
-        match pt_app::tester::tcping(&node, timeout) {
-            Some(ms) => {
-                self.latency.insert(node.id, Some(ms));
-                self.set_status(format!("tcping {}: {} ms", node.name, ms));
-            }
-            None => {
-                self.latency.insert(node.id, None);
-                self.set_error(format!("tcping {}: 端口不可达", node.name));
-            }
-        }
+        self.start_tcping(vec![node]);
     }
 
-    /// 当前分组 tcping：并行探测，不启内核，适合先筛掉死节点。
+    /// 当前分组 tcping：后台并行探测，不启内核，UI 不冻结。
     pub fn tcping_all(&mut self) {
         let targets: Vec<Node> = self
             .visible
@@ -2921,37 +2924,48 @@ impl App {
             self.set_error("没有可测速的节点");
             return;
         }
-        let timeout = Duration::from_millis(1200);
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .min(16);
-        let mut results: Vec<(Uuid, Option<u32>)> = Vec::with_capacity(targets.len());
-        for chunk in targets.chunks(threads.max(1)) {
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = chunk
-                    .iter()
-                    .map(|n| scope.spawn(move || (n.id, pt_app::tester::tcping(n, timeout))))
-                    .collect();
-                for h in handles {
-                    if let Ok(r) = h.join() {
-                        results.push(r);
-                    }
-                }
-            });
-        }
-        let mut ok = 0usize;
-        for (id, r) in results {
-            if r.is_some() {
-                ok += 1;
-            }
-            self.latency.insert(id, r);
+        self.start_tcping(targets);
+    }
+
+    fn start_tcping(&mut self, targets: Vec<Node>) {
+        if self.tcping_rx.is_some() {
+            self.set_status("tcping 进行中…");
+            return;
         }
         let total = targets.len();
-        self.set_status(format!(
-            "tcping 完成: {ok}/{total} 可达（{} 并发）",
-            threads
-        ));
+        let (tx, rx) = mpsc::channel();
+        self.tcping_rx = Some(rx);
+        self.tcping_total = total;
+        self.tcping_ok = 0;
+        self.tcping_done = 0;
+        self.tcping_single = if total == 1 {
+            Some((targets[0].name.clone(), None))
+        } else {
+            None
+        };
+        self.tcping_started = Instant::now();
+        self.set_status(format!("tcping 中… 0/{total}"));
+        std::thread::spawn(move || {
+            let timeout = Duration::from_millis(1000);
+            let threads = 32usize;
+            let deadline = Instant::now() + Duration::from_secs(20);
+            for chunk in targets.chunks(threads.max(1)) {
+                if Instant::now() > deadline {
+                    break;
+                }
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(chunk.len());
+                    for n in chunk {
+                        handles.push(scope.spawn(move || (n.id, pt_app::tester::tcping(n, timeout))));
+                    }
+                    for h in handles {
+                        if let Ok(r) = h.join() {
+                            let _ = tx.send(r);
+                        }
+                    }
+                });
+            }
+        });
     }
 
     /// 按指纹去重（同协议/地址/端口/凭据视为同一节点），保留先出现的一条。
@@ -3275,6 +3289,54 @@ impl App {
                 self.traffic = None;
                 let _ = self.proxy.clear();
                 self.set_error("core 已退出，代理已断开（按 R 重启）");
+            }
+        }
+
+        if let Some(rx) = self.tcping_rx.take() {
+            let mut done = false;
+            loop {
+                match rx.try_recv() {
+                    Ok((id, ms)) => {
+                        self.tcping_done += 1;
+                        if ms.is_some() {
+                            self.tcping_ok += 1;
+                        }
+                        if let Some((_, slot)) = self.tcping_single.as_mut() {
+                            *slot = ms;
+                        }
+                        self.latency.insert(id, ms);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        done = true;
+                        break;
+                    }
+                }
+            }
+            let elapsed = self.tcping_started.elapsed();
+            if done || elapsed > Duration::from_secs(22) {
+                let total = self.tcping_total;
+                let ok = self.tcping_ok;
+                if done {
+                    match self.tcping_single.take() {
+                        Some((name, Some(ms))) => {
+                            self.set_status(format!("tcping {name}: {ms} ms"))
+                        }
+                        Some((name, None)) => {
+                            self.set_error(format!("tcping {name}: 端口不可达"))
+                        }
+                        None => self.set_status(format!("tcping 完成: {ok}/{total} 可达")),
+                    }
+                } else {
+                    self.set_error(format!("tcping 超时（{ok}/{total}），可能有节点 DNS 无响应"));
+                }
+                self.tcping_rx = None;
+            } else {
+                self.set_status(format!(
+                    "tcping 中… {}/{}（{} 可达）",
+                    self.tcping_done, self.tcping_total, self.tcping_ok
+                ));
+                self.tcping_rx = Some(rx);
             }
         }
 
