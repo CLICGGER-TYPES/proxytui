@@ -59,6 +59,7 @@ pub enum Mode {
     ChainPick,
     PresetPick,
     ProfilePick,
+    DnsProfilePick,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +68,7 @@ pub enum InputKind {
     Search,
     SettingSearch,
     ProfileName,
+    DnsProfileName,
     GroupName,
     SettingValue,
     SubField,
@@ -103,6 +105,7 @@ pub enum SettingsField {
     SystemProxy,
     ChainPrev,
     ChainNext,
+    DnsProfile,
     DnsEnabled,
     DnsDirect,
     DnsRemote,
@@ -170,7 +173,17 @@ impl SettingsCategory {
                 RouteOnly,
             ],
             Self::Route => &[RouteMode, CnDirect, BlockAds, Rules, DomainStrategy],
-            Self::Dns => &[DnsEnabled, DnsDirect, DnsRemote, DnsBootstrap, DnsBlockAaaa, DnsParallel, DnsServeStale, DnsFakeIp],
+            Self::Dns => &[
+                DnsProfile,
+                DnsEnabled,
+                DnsDirect,
+                DnsRemote,
+                DnsBootstrap,
+                DnsBlockAaaa,
+                DnsParallel,
+                DnsServeStale,
+                DnsFakeIp,
+            ],
             Self::Tun => &[Tun, TunStack, TunMtu],
             Self::Test => &[TestUrl, Concurrency],
             Self::Advanced => &[LogLevel, Fragment, GeoHours, GeoUpdate, CoreUpdate, EditConfig],
@@ -313,6 +326,7 @@ pub struct App {
     pub chain_cursor: usize,
     pub preset_cursor: usize,
     pub profile_cursor: usize,
+    pub dns_profile_cursor: usize,
     geo_dir: PathBuf,
     geo_rx: Option<mpsc::Receiver<std::result::Result<String, String>>>,
     geo_inflight: bool,
@@ -477,6 +491,7 @@ impl App {
             chain_cursor: 0,
             preset_cursor: 0,
             profile_cursor: 0,
+            dns_profile_cursor: 0,
             geo_dir: geo_dir.clone(),
             geo_rx: None,
             geo_inflight: false,
@@ -506,6 +521,7 @@ impl App {
             core_busy: false,
         };
         app.ensure_routing_profiles();
+        app.ensure_dns_profiles();
         app.history_node = history_node;
         app.today_node = today_node;
         app.history_sub = history_sub;
@@ -2051,6 +2067,7 @@ impl App {
             DomainStrategy => "域名解析",
             TestUrl => "测速 URL",
             Concurrency => "测速并发",
+            DnsProfile => "DNS 方案",
             DnsEnabled => "DNS 启用",
             DnsDirect => "直连 DNS",
             DnsRemote => "远程 DNS",
@@ -2264,6 +2281,8 @@ impl App {
                 self.settings.fragment = !self.settings.fragment;
                 self.save_settings();
             }
+            SettingsField::DnsProfile => self.open_dns_profile_pick(),
+            SettingsField::DnsProfile => {}
             SettingsField::DnsEnabled => {
                 self.settings.dns.enabled = !self.settings.dns.enabled;
                 self.save_settings();
@@ -2333,6 +2352,7 @@ impl App {
                 self.settings.fragment = !self.settings.fragment;
                 self.save_settings();
             }
+            SettingsField::DnsProfile => self.open_dns_profile_pick(),
             SettingsField::DnsEnabled => {
                 self.settings.dns.enabled = !self.settings.dns.enabled;
                 self.save_settings();
@@ -2677,6 +2697,123 @@ impl App {
             self.settings.active_routing = idx;
             self.settings.routing = self.settings.routing_profiles[idx].routing.clone();
         }
+    }
+
+    fn ensure_dns_profiles(&mut self) {
+        if self.settings.dns_profiles.is_empty() {
+            self.settings.dns_profiles.push(pt_core::settings::DnsProfile {
+                name: "默认".into(),
+                dns: self.settings.dns.clone(),
+            });
+            self.settings.active_dns = 0;
+            self.store.save_settings(&self.settings).ok();
+        } else {
+            let idx = self
+                .settings
+                .active_dns
+                .min(self.settings.dns_profiles.len() - 1);
+            self.settings.active_dns = idx;
+            self.settings.dns = self.settings.dns_profiles[idx].dns.clone();
+        }
+    }
+
+    pub fn active_dns_name(&self) -> String {
+        self.settings
+            .dns_profiles
+            .get(self.settings.active_dns)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "默认".into())
+    }
+
+    pub fn open_dns_profile_pick(&mut self) {
+        self.dns_profile_cursor = self.settings.active_dns;
+        self.mode = Mode::DnsProfilePick;
+    }
+
+    pub fn dns_profile_move(&mut self, delta: isize) {
+        let len = self.settings.dns_profiles.len();
+        if len == 0 {
+            return;
+        }
+        let next = self.dns_profile_cursor as isize + delta;
+        self.dns_profile_cursor = next.clamp(0, len as isize - 1) as usize;
+    }
+
+    pub fn dns_profile_cancel(&mut self) {
+        self.mode = Mode::Settings;
+    }
+
+    pub fn dns_profile_apply(&mut self) {
+        let idx = self.dns_profile_cursor;
+        if idx >= self.settings.dns_profiles.len() {
+            self.mode = Mode::Settings;
+            return;
+        }
+        let active = self.settings.active_dns;
+        if let Some(slot) = self.settings.dns_profiles.get_mut(active) {
+            slot.dns = self.settings.dns.clone();
+        }
+        self.settings.active_dns = idx;
+        self.settings.dns = self.settings.dns_profiles[idx].dns.clone();
+        self.save_settings();
+        self.mode = Mode::Settings;
+        self.set_status(format!(
+            "已切换到 DNS 方案: {}",
+            self.settings.dns_profiles[idx].name
+        ));
+    }
+
+    pub fn dns_profile_new(&mut self) {
+        let active = self.settings.active_dns;
+        if let Some(slot) = self.settings.dns_profiles.get_mut(active) {
+            slot.dns = self.settings.dns.clone();
+        }
+        let default = format!("方案 {}", self.settings.dns_profiles.len() + 1);
+        self.settings.dns_profiles.push(pt_core::settings::DnsProfile {
+            name: default.clone(),
+            dns: self.settings.dns.clone(),
+        });
+        self.settings.active_dns = self.settings.dns_profiles.len() - 1;
+        self.save_settings();
+        self.mode = Mode::Input;
+        self.input_kind = InputKind::DnsProfileName;
+        self.input = default;
+        self.input_from_end = 0;
+        self.input_replace = true;
+    }
+
+    pub fn apply_dns_profile_name(&mut self, text: &str) {
+        let name = text.trim();
+        if name.is_empty() {
+            self.set_error("DNS 方案名不能为空");
+            self.mode = Mode::Settings;
+            return;
+        }
+        if let Some(slot) = self
+            .settings
+            .dns_profiles
+            .get_mut(self.settings.active_dns)
+        {
+            slot.name = name.to_string();
+        }
+        self.save_settings();
+        self.mode = Mode::Settings;
+        self.set_status(format!("DNS 方案已重命名为: {name}"));
+    }
+
+    pub fn dns_profile_delete(&mut self) {
+        if self.settings.dns_profiles.len() <= 1 {
+            self.set_error("至少保留一个 DNS 方案");
+            return;
+        }
+        let idx = self.settings.active_dns;
+        let removed = self.settings.dns_profiles.remove(idx);
+        let next = idx.min(self.settings.dns_profiles.len() - 1);
+        self.settings.active_dns = next;
+        self.settings.dns = self.settings.dns_profiles[next].dns.clone();
+        self.dns_profile_cursor = next;
+        self.save_settings();
+        self.set_status(format!("已删除 DNS 方案: {}", removed.name));
     }
 
     pub fn active_routing_name(&self) -> String {

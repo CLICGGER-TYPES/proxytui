@@ -59,6 +59,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 } else if app.input_kind == InputKind::ProfileName {
                     app.input.clear();
                     app.mode = Mode::Routing;
+                } else if app.input_kind == InputKind::DnsProfileName {
+                    app.input.clear();
+                    app.mode = Mode::Settings;
                 } else if app.input_kind == InputKind::SettingSearch {
                     app.input.clear();
                     app.mode = Mode::Settings;
@@ -89,6 +92,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     InputKind::ProfileName => {
                         app.mode = Mode::Routing;
                         app.apply_profile_name(&text);
+                    }
+                    InputKind::DnsProfileName => {
+                        app.mode = Mode::Settings;
+                        app.apply_dns_profile_name(&text);
                     }
                     InputKind::SettingSearch => {
                         app.mode = Mode::Settings;
@@ -297,6 +304,19 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     app.settings_adjust(-1);
                 }
             }
+            _ => {}
+        }
+        return;
+    }
+
+    if app.mode == Mode::DnsProfilePick {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => app.dns_profile_cancel(),
+            KeyCode::Char('j') | KeyCode::Down => app.dns_profile_move(1),
+            KeyCode::Char('k') | KeyCode::Up => app.dns_profile_move(-1),
+            KeyCode::Enter => app.dns_profile_apply(),
+            KeyCode::Char('n') => app.dns_profile_new(),
+            KeyCode::Char('d') => app.dns_profile_delete(),
             _ => {}
         }
         return;

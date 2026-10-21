@@ -77,6 +77,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::ChainPick => draw_chain_pick(frame, app, area),
         Mode::PresetPick => draw_preset_pick(frame, app, area),
         Mode::ProfilePick => draw_profile_pick(frame, app, area),
+        Mode::DnsProfilePick => draw_dns_profile_pick(frame, app, area),
         Mode::PickGroup => draw_pick_group(frame, app, area),
         Mode::Normal => {}
     }
@@ -884,6 +885,7 @@ fn draw_input(frame: &mut Frame, app: &App) {
         InputKind::Search => (" 搜索 ", "节点名称或服务器关键字"),
         InputKind::SettingSearch => (" 搜索设置项 ", "例如 端口 / DNS / 内核 / 更新"),
         InputKind::ProfileName => (" 路由方案名称 ", "例如 工作 / 游戏 / 全局"),
+        InputKind::DnsProfileName => (" DNS 方案名称 ", "例如 默认 / 防污染 / 远程"),
         InputKind::GroupName => (
             match app.group_op {
                 Some(GroupOp::Create) => " 新建分组 ",
@@ -1331,6 +1333,48 @@ fn draw_profile_pick(frame: &mut Frame, app: &App, area: Rect) {
         .highlight_style(Style::default().bg(SURFACE2))
         .highlight_symbol("▸ ");
     let mut state = ListState::default().with_selected(Some(app.profile_cursor));
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_dns_profile_pick(frame: &mut Frame, app: &App, area: Rect) {
+    let height = area.height.saturating_sub(4).clamp(8, 20);
+    let area = centered(72, height, area);
+    let items: Vec<ListItem> = app
+        .settings
+        .dns_profiles
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let active = i == app.settings.active_dns;
+            ListItem::new(Line::from(vec![
+                Span::styled(if active { "● " } else { "  " }, Style::default().fg(ACCENT)),
+                Span::styled(p.name.clone(), Style::default().fg(TEXT)),
+                Span::styled(
+                    format!("  {} / {}", p.dns.direct, p.dns.remote),
+                    Style::default().fg(MUTED),
+                ),
+            ]))
+        })
+        .collect();
+    frame.render_widget(Clear, area);
+    fill(area, frame);
+    let list = List::new(items)
+        .block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title(Line::from(vec![
+                    Span::styled(
+                        " DNS 方案 ",
+                        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled("Enter 切换 · n 新建 · d 删除 · Esc 返回 ", Style::default().fg(MUTED)),
+                ]))
+                .border_style(Style::default().fg(ACCENT))
+                .padding(Padding::horizontal(1)),
+        )
+        .highlight_style(Style::default().bg(SURFACE2))
+        .highlight_symbol("▸ ");
+    let mut state = ListState::default().with_selected(Some(app.dns_profile_cursor));
     frame.render_stateful_widget(list, area, &mut state);
 }
 
@@ -1905,6 +1949,13 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                         Style::default().fg(TEXT),
                     ),
                     Span::styled("  Enter 选择", Style::default().fg(BORDER)),
+                ],
+            ),
+            DnsProfile => (
+                "DNS 方案".into(),
+                vec![
+                    Span::styled(app.active_dns_name(), Style::default().fg(ACCENT)),
+                    Span::styled("  Enter 管理", Style::default().fg(BORDER)),
                 ],
             ),
             DnsEnabled => ("DNS 启用".into(), vec![onoff(app.settings.dns.enabled), adj()]),

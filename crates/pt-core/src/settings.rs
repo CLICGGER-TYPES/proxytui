@@ -192,6 +192,13 @@ pub struct RoutingProfile {
     pub routing: RoutingSettings,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DnsProfile {
+    pub name: String,
+    pub dns: DnsSettings,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DnsSettings {
@@ -252,6 +259,11 @@ pub struct Settings {
     /// 路由方案列表；`routing` 是当前激活方案
     #[serde(default)]
     pub routing_profiles: Vec<RoutingProfile>,
+    /// DNS 方案列表；`dns` 是当前激活方案
+    #[serde(default)]
+    pub dns_profiles: Vec<DnsProfile>,
+    #[serde(default)]
+    pub active_dns: usize,
     #[serde(default)]
     pub active_routing: usize,
     #[serde(default)]
@@ -319,6 +331,8 @@ impl Default for Settings {
             routing: RoutingSettings::default(),
             routing_profiles: Vec::new(),
             active_routing: 0,
+            dns_profiles: Vec::new(),
+            active_dns: 0,
             connect_strategy: ConnectStrategy::Manual,
             auto_connect: true,
             chain_prev: None,
