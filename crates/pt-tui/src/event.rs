@@ -56,9 +56,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 } else if app.input_kind == InputKind::RuleField {
                     app.input.clear();
                     app.mode = Mode::RuleEdit;
-                } else if app.input_kind == InputKind::DnsField {
+                } else if app.input_kind == InputKind::SettingSearch {
                     app.input.clear();
-                    app.mode = Mode::DnsEdit;
+                    app.mode = Mode::Settings;
                 } else {
                     app.mode = Mode::Normal;
                     if app.input_kind == InputKind::Search {
@@ -83,6 +83,12 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                         app.selected = 0;
                         app.rebuild_visible();
                     }
+                    InputKind::SettingSearch => {
+                        app.mode = Mode::Settings;
+                        if !app.jump_to_setting(&text) {
+                            app.set_error(format!("没有匹配的设置项: {text}"));
+                        }
+                    }
                     InputKind::GroupName => {
                         app.mode = Mode::Normal;
                         app.submit_group_name(&text);
@@ -98,10 +104,6 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     InputKind::RuleField => {
                         app.mode = Mode::RuleEdit;
                         app.apply_rule_input(&text);
-                    }
-                    InputKind::DnsField => {
-                        app.mode = Mode::DnsEdit;
-                        app.apply_dns_input(&text);
                     }
                 }
             }
@@ -189,19 +191,6 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
-    if app.mode == Mode::DnsEdit {
-        match key.code {
-            KeyCode::Esc => app.close_dns(),
-            KeyCode::Char('j') | KeyCode::Down => app.dns_down(),
-            KeyCode::Char('k') | KeyCode::Up => app.dns_up(),
-            KeyCode::Enter | KeyCode::Char(' ') => app.dns_activate(),
-            KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l') => {
-                app.dns_adjust(1)
-            }
-            _ => {}
-        }
-        return;
-    }
 
     if app.mode == Mode::RuleEdit {
         match key.code {
@@ -266,6 +255,12 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 }
             }
             KeyCode::Char(',') => app.mode = Mode::Normal,
+            KeyCode::Char('/') => {
+                app.mode = Mode::Input;
+                app.input_kind = InputKind::SettingSearch;
+                app.input.clear();
+                app.input_from_end = 0;
+            }
             KeyCode::Char(c @ '1'..='7') => {
                 let idx = (c as u8 - b'1') as usize;
                 if idx < crate::app::SettingsCategory::ALL.len() {

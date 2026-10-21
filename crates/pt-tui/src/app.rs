@@ -13,6 +13,34 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortMode {
+    Name,
+    LatencyAsc,
+    LatencyDesc,
+    SpeedDesc,
+}
+
+impl SortMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "名称",
+            Self::LatencyAsc => "延迟↑",
+            Self::LatencyDesc => "延迟↓",
+            Self::SpeedDesc => "速度↓",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Name => Self::LatencyAsc,
+            Self::LatencyAsc => Self::LatencyDesc,
+            Self::LatencyDesc => Self::SpeedDesc,
+            Self::SpeedDesc => Self::Name,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Normal,
     Input,
@@ -23,7 +51,6 @@ pub enum Mode {
     Routing,
     SubEdit,
     RuleEdit,
-    DnsEdit,
     Connections,
     Share,
     ChainPick,
@@ -34,11 +61,11 @@ pub enum Mode {
 pub enum InputKind {
     Import,
     Search,
+    SettingSearch,
     GroupName,
     SettingValue,
     SubField,
     RuleField,
-    DnsField,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +93,6 @@ pub enum SettingsField {
     BlockAds,
     Rules,
     DomainStrategy,
-    Dns,
     TestUrl,
     Concurrency,
     SystemProxy,
@@ -220,7 +246,7 @@ pub struct App {
     pub pick_cursor: usize,
     pub pending_move_node: Option<Uuid>,
     pending_fastest: bool,
-    pub sort_latency: bool,
+    pub sort_mode: SortMode,
     pub help_scroll: u16,
     pub settings_cursor: usize,
     pub settings_category: usize,
@@ -239,7 +265,6 @@ pub struct App {
     pub rule_edit_idx: Option<usize>,
     pub rule_edit_cursor: usize,
     pub rule_field: usize,
-    pub dns_cursor: usize,
     pub connections: Vec<pt_app::ConnInfo>,
     pub conn_cursor: usize,
     last_conn_refresh: Instant,
@@ -384,7 +409,7 @@ impl App {
             pick_cursor: 0,
             pending_move_node: None,
             pending_fastest: false,
-            sort_latency: false,
+            sort_mode: SortMode::Name,
             help_scroll: 0,
             settings_cursor: 0,
             settings_category: 0,
@@ -401,7 +426,6 @@ impl App {
             rule_edit_idx: None,
             rule_edit_cursor: 0,
             rule_field: 0,
-            dns_cursor: 0,
             connections: Vec::new(),
             conn_cursor: 0,
             last_conn_refresh: Instant::now(),
@@ -694,20 +718,48 @@ impl App {
             })
             .map(|(i, _)| i)
             .collect();
-        if self.sort_latency {
-            self.visible.sort_by(|a, b| {
-                let na = &self.nodes[*a];
-                let nb = &self.nodes[*b];
-                let la = self.latency.get(&na.id).and_then(|x| *x);
-                let lb = self.latency.get(&nb.id).and_then(|x| *x);
-                match (la, lb) {
-                    (Some(x), Some(y)) => x.cmp(&y),
-                    (Some(_), None) => Ordering::Less,
-                    (None, Some(_)) => Ordering::Greater,
-                    (None, None) => na.name.cmp(&nb.name),
+        let mode = self.sort_mode;
+        self.visible.sort_by(|a, b| {
+            let na = &self.nodes[*a];
+            let nb = &self.nodes[*b];
+            // 信息占位条目永远沉底
+            if na.info != nb.info {
+                return if na.info { Ordering::Greater } else { Ordering::Less };
+            }
+            match mode {
+                SortMode::Name => na.name.cmp(&nb.name),
+                SortMode::LatencyAsc | SortMode::LatencyDesc => {
+                    let la = self.latency.get(&na.id).and_then(|x| *x);
+                    let lb = self.latency.get(&nb.id).and_then(|x| *x);
+                    match (la, lb) {
+                        (Some(x), Some(y)) => {
+                            if mode == SortMode::LatencyDesc {
+                                y.cmp(&x)
+                            } else {
+                                x.cmp(&y)
+                            }
+                        }
+                        // 没测出延迟的永远沉底，升降序都不该把它顶上来
+                        (Some(_), None) => Ordering::Less,
+                        (None, Some(_)) => Ordering::Greater,
+                        (None, None) => na.name.cmp(&nb.name),
+                    }
                 }
-            });
-        }
+                SortMode::SpeedDesc => {
+                    let sa = self.speed.get(&na.id).copied();
+                    let sb = self.speed.get(&nb.id).copied();
+                    match (sa, sb) {
+                        (Some(x), Some(y)) => y
+                            .partial_cmp(&x)
+                            .unwrap_or(Ordering::Equal)
+                            .then_with(|| na.name.cmp(&nb.name)),
+                        (Some(_), None) => Ordering::Less,
+                        (None, Some(_)) => Ordering::Greater,
+                        (None, None) => na.name.cmp(&nb.name),
+                    }
+                }
+            }
+        });
         if let GroupFilter::Sub(id) = self.group_filter {
             let by_latency = self
                 .subscriptions
@@ -1588,7 +1640,11 @@ impl App {
             self.set_status("内核更新进行中…");
             return;
         }
-        if self.core_status.iter().any(|s| s.has_update()) {
+        if self
+            .core_status
+            .iter()
+            .any(|s| s.has_update() || s.path.is_none())
+        {
             self.spawn_core_update();
         } else {
             self.spawn_core_check();
@@ -1731,6 +1787,76 @@ impl App {
         }
     }
 
+    /// 设置项的中文名（搜索与帮助用）。
+    pub fn setting_label(field: SettingsField) -> &'static str {
+        use SettingsField::*;
+        match field {
+            Core => "内核",
+            Strategy => "连接策略",
+            AutoConnect => "启动连接",
+            SystemProxy => "系统代理",
+            ChainPrev => "前置节点",
+            ChainNext => "落地节点",
+            MixedPort => "混合端口",
+            ApiPort => "API 端口",
+            AllowLan => "允许局域网",
+            AuthUser => "认证用户",
+            AuthPass => "认证密码",
+            BindInterface => "绑定网卡",
+            Udp => "UDP",
+            LanPort => "局域网端口",
+            Sniff => "流量探测",
+            SniffTypes => "探测类型",
+            RouteOnly => "仅限路由",
+            LogLevel => "日志级别",
+            Fragment => "分片",
+            GeoHours => "Geo 更新",
+            GeoUpdate => "更新 Geo",
+            CoreUpdate => "核心更新",
+            EditConfig => "完整配置",
+            Tun => "TUN",
+            TunStack => "TUN 栈",
+            TunMtu => "TUN MTU",
+            RouteMode => "路由模式",
+            CnDirect => "绕过大陆",
+            BlockAds => "广告拦截",
+            Rules => "自定义规则",
+            DomainStrategy => "域名解析",
+            TestUrl => "测速 URL",
+            Concurrency => "测速并发",
+            DnsEnabled => "DNS 启用",
+            DnsDirect => "直连 DNS",
+            DnsRemote => "远程 DNS",
+            DnsBootstrap => "Bootstrap DNS",
+            DnsBlockAaaa => "阻止 AAAA",
+            DnsParallel => "并行查询",
+            DnsServeStale => "乐观缓存",
+            DnsFakeIp => "Fake-IP",
+        }
+    }
+
+    /// 在设置里按名字搜索并跳到第一个匹配项。
+    pub fn jump_to_setting(&mut self, query: &str) -> bool {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return false;
+        }
+        for (ci, cat) in SettingsCategory::ALL.iter().enumerate() {
+            for (fi, field) in cat.fields().iter().enumerate() {
+                let label = Self::setting_label(*field);
+                if label.to_lowercase().contains(&q) {
+                    self.settings_category = ci;
+                    self.settings_cursor = fi;
+                    self.settings_category_focus = false;
+                    self.mode = Mode::Settings;
+                    self.set_status(format!("已跳到 {}/{}", cat.label(), label));
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn settings_top(&mut self) {
         if self.settings_category_focus {
             self.settings_category = 0;
@@ -1825,67 +1951,6 @@ impl App {
         }
     }
 
-    pub fn open_dns(&mut self) {
-        self.dns_cursor = 0;
-        self.mode = Mode::DnsEdit;
-    }
-
-    pub fn close_dns(&mut self) {
-        self.mode = Mode::Settings;
-    }
-
-    pub fn dns_down(&mut self) {
-        if self.dns_cursor < 2 {
-            self.dns_cursor += 1;
-        }
-    }
-
-    pub fn dns_up(&mut self) {
-        self.dns_cursor = self.dns_cursor.saturating_sub(1);
-    }
-
-    pub fn dns_adjust(&mut self, _delta: i32) {
-        if self.dns_cursor == 0 {
-            self.settings.dns.enabled = !self.settings.dns.enabled;
-            self.save_settings();
-        }
-    }
-
-    pub fn dns_activate(&mut self) {
-        match self.dns_cursor {
-            0 => self.dns_adjust(1),
-            1 => self.begin_dns_input(1),
-            2 => self.begin_dns_input(2),
-            _ => {}
-        }
-    }
-
-    fn begin_dns_input(&mut self, field: usize) {
-        self.dns_cursor = field;
-        self.input = match field {
-            1 => self.settings.dns.direct.clone(),
-            2 => self.settings.dns.remote.clone(),
-            _ => String::new(),
-        };
-        self.input_kind = InputKind::DnsField;
-        self.mode = Mode::Input;
-    }
-
-    pub fn apply_dns_input(&mut self, text: &str) {
-        let text = text.trim();
-        if text.is_empty() {
-            self.set_error("DNS 地址不能为空");
-            return;
-        }
-        match self.dns_cursor {
-            1 => self.settings.dns.direct = text.to_string(),
-            2 => self.settings.dns.remote = text.to_string(),
-            _ => return,
-        }
-        self.save_settings();
-        self.set_status("DNS 设置已保存");
-    }
-
     pub fn cycle_tun_stack(&mut self) {
         self.settings.tun.stack = match self.settings.tun.stack {
             pt_core::settings::TunStack::Mixed => pt_core::settings::TunStack::System,
@@ -1970,7 +2035,6 @@ impl App {
             SettingsField::GeoHours => self.begin_setting_input(SettingsField::GeoHours),
             SettingsField::GeoUpdate => self.maybe_update_geo(true),
             SettingsField::CoreUpdate => self.core_update_action(),
-            SettingsField::Dns => self.open_dns(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
             SettingsField::RouteMode => self.cycle_route_mode(),
             SettingsField::BlockAds => self.toggle_block_ads(),
@@ -2040,7 +2104,6 @@ impl App {
             SettingsField::GeoHours => self.begin_setting_input(SettingsField::GeoHours),
             SettingsField::GeoUpdate => self.maybe_update_geo(true),
             SettingsField::CoreUpdate => {}
-            SettingsField::Dns => self.open_dns(),
             SettingsField::CnDirect => self.toggle_cn_direct(),
             SettingsField::RouteMode => self.cycle_route_mode(),
             SettingsField::BlockAds => self.toggle_block_ads(),
@@ -2810,13 +2873,13 @@ impl App {
     }
 
     pub fn toggle_sort(&mut self) {
-        self.sort_latency = !self.sort_latency;
+        self.sort_mode = self.sort_mode.next();
         let id = self.selected_node().map(|n| n.id);
         self.rebuild_visible();
         self.select_node_by_id(id);
         self.set_status(format!(
             "排序: {}",
-            if self.sort_latency { "延迟优先" } else { "名称" }
+            self.sort_mode.label()
         ));
     }
 
@@ -3107,7 +3170,7 @@ impl App {
                     GroupFilter::Sub(id)
                         if self.subscriptions.iter().any(|s| s.id == id && s.sort == NodeSort::Latency)
                 );
-                if self.sort_latency || sub_latency {
+                if self.sort_mode != SortMode::Name || sub_latency {
                     let id = self.selected_node().map(|n| n.id);
                     self.rebuild_visible();
                     self.select_node_by_id(id);

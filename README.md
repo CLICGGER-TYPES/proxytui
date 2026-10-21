@@ -64,7 +64,8 @@ systemctl --user enable --now proxytui
 # https://github.com/MetaCubeX/mihomo/releases
 ```
 
-把核心放到 `PATH` 中即可，程序自动探测；之后可用 `proxytui core-update` 或设置页“高级 → 核心更新”升级。
+把核心放到 `PATH` 中即可，程序自动探测；没装的核心也可以在“高级 → 核心更新”里一键安装到
+`$PROXYTUI_DATA_DIR/cores/`（默认 `~/.local/share/proxytui/cores/`），之后自动发现。
 
 TUN 模式需要 root 或给核心加 capabilities：
 
@@ -110,7 +111,9 @@ proxytui doctor          # 环境自检
 | `Enter` | 连接选中节点（分组焦点下应用过滤） |
 | `s` | 断开 |
 | `R` | 重启 core |
-| `o` | 按延迟排序 / 恢复 |
+| `o` | 排序循环：名称 → 延迟↑ → 延迟↓ → 速度↓ |
+| `p` / `P` | tcping 快筛（选中 / 当前分组，不起内核） |
+| `D` | 按指纹去重（同协议/地址/端口/凭据） |
 | `i` | 导入链接或订阅 |
 | `/` | 搜索 |
 | `t` / `T` | 测速选中 / 当前分组（节点页，Esc 取消） |
@@ -123,7 +126,7 @@ proxytui doctor          # 环境自检
 | `m` | 移动节点到其他分组（节点页） |
 | `x` | 从当前手动分组移出节点（节点页） |
 | `e` | 编辑节点配置（`$EDITOR`） |
-| `,` | 设置页（core / 策略 / TUN / 直连） |
+| `,` | 设置页（core / 策略 / TUN / 直连）；页内 `/` 搜索设置项、`1-7` 直达分类 |
 | `L` | 显示或隐藏日志 |
 | `?` | 帮助（分组/节点/设置/全局键位，j/k 滚动） |
 | `q` | 退出并停止核心 |

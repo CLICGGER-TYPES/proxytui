@@ -72,7 +72,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Routing => draw_routing(frame, app, area),
         Mode::SubEdit => draw_sub_edit(frame, app, area),
         Mode::RuleEdit => draw_rule_edit(frame, app, area),
-        Mode::DnsEdit => draw_dns_edit(frame, app, area),
         Mode::Connections => draw_connections(frame, app, area),
         Mode::Share => draw_share(frame, app, area),
         Mode::ChainPick => draw_chain_pick(frame, app, area),
@@ -484,7 +483,7 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
                     format!(
                         "({}){} ",
                         app.visible.len(),
-                        if app.sort_latency { " 延迟↑" } else { "" }
+                        format!(" {} ", app.sort_mode.label())
                     ),
                     Style::default().fg(MUTED),
                 ),
@@ -694,6 +693,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                 ("←/→", "调整"),
                 ("Tab", "分类/字段"),
                 ("1-7", "分类直达"),
+                ("/", "搜索设置"),
                 ("Esc", "返回"),
             ],
             "",
@@ -706,10 +706,6 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         ),
         Mode::Connections => (
             &[("j/k", "选择"), ("d", "关闭连接"), ("Esc", "返回")],
-            "",
-        ),
-        Mode::DnsEdit => (
-            &[("j/k", "选择"), ("Enter", "编辑/切换"), ("Esc", "返回设置")],
             "",
         ),
         Mode::RuleEdit => (
@@ -852,6 +848,7 @@ fn draw_input(frame: &mut Frame, app: &App) {
             "vless:// / vmess:// / ss:// / trojan:// 或 https:// 订阅",
         ),
         InputKind::Search => (" 搜索 ", "节点名称或服务器关键字"),
+        InputKind::SettingSearch => (" 搜索设置项 ", "例如 端口 / DNS / 内核 / 更新"),
         InputKind::GroupName => (
             match app.group_op {
                 Some(GroupOp::Create) => " 新建分组 ",
@@ -859,14 +856,6 @@ fn draw_input(frame: &mut Frame, app: &App) {
                 _ => " 重命名分组 ",
             },
             "输入分组名称",
-        ),
-        InputKind::DnsField => (
-            match app.dns_cursor {
-                1 => " 直连 DNS ",
-                2 => " 远程 DNS（支持 https://） ",
-                _ => " DNS ",
-            },
-            "",
         ),
         InputKind::RuleField => (
             match app.rule_field {
@@ -1417,72 +1406,6 @@ fn draw_connections(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_stateful_widget(list, area, &mut state);
 }
 
-fn draw_dns_edit(frame: &mut Frame, app: &App, area: Rect) {
-    let area = centered(72, 9, area);
-    let onoff = |b: bool| {
-        Span::styled(
-            if b { "开启" } else { "关闭" },
-            Style::default().fg(if b { GREEN } else { MUTED }),
-        )
-    };
-    let rows: Vec<(&str, Vec<Span>)> = vec![
-        (
-            "启用",
-            vec![onoff(app.settings.dns.enabled), Span::styled("  ←/→ 切换", Style::default().fg(BORDER))],
-        ),
-        (
-            "直连 DNS",
-            vec![
-                Span::styled(app.settings.dns.direct.clone(), Style::default().fg(TEXT)),
-                Span::styled("  Enter 编辑", Style::default().fg(BORDER)),
-            ],
-        ),
-        (
-            "远程 DNS",
-            vec![
-                Span::styled(app.settings.dns.remote.clone(), Style::default().fg(TEXT)),
-                Span::styled("  Enter 编辑", Style::default().fg(BORDER)),
-            ],
-        ),
-    ];
-    let mut lines = vec![Line::from("")];
-    for (i, (name, value)) in rows.into_iter().enumerate() {
-        let selected = i == app.dns_cursor;
-        lines.push(Line::from(vec![
-            Span::styled(
-                if selected { " ▸ " } else { "   " },
-                Style::default().fg(if selected { ACCENT } else { BORDER }),
-            ),
-            Span::styled(format!(" {}", pad_label(name, 10)), Style::default().fg(MUTED)),
-            Span::styled(
-                if selected { "" } else { "" },
-                Style::default(),
-            ),
-        ].into_iter().chain(value.into_iter()).collect::<Vec<_>>()));
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        " 说明：sing-box / Xray 生效；mihomo 暂不接管 DNS",
-        Style::default().fg(BORDER),
-    )));
-    lines.push(Line::from(Span::styled(
-        " j/k 选择   Enter 编辑/切换   Esc 返回设置",
-        Style::default().fg(BORDER),
-    )));
-
-    frame.render_widget(Clear, area);
-    fill(area, frame);
-    frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::bordered()
-                .border_type(BorderType::Rounded)
-                .title(Span::styled(" DNS 设置 ", Style::default().fg(ACCENT)))
-                .border_style(Style::default().fg(ACCENT))
-                .padding(Padding::horizontal(1)),
-        ),
-        area,
-    );
-}
 
 fn draw_rule_edit(frame: &mut Frame, app: &App, area: Rect) {
     let area = centered(82, 14, area);

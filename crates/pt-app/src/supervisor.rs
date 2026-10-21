@@ -25,7 +25,13 @@ impl CoreSpec {
     pub fn detect(kind: CoreKind) -> Result<Self> {
         let name = kind.binary();
         let binary = which(name)
-            .with_context(|| format!("未找到 core 可执行文件: {name}，请先安装或指定路径"))?;
+            .or_else(|| {
+                let p = crate::coreupdate::managed_core_path(kind);
+                p.is_file().then_some(p)
+            })
+            .with_context(|| {
+                format!("未找到 core 可执行文件: {name}（可用“核心更新”自动安装）")
+            })?;
         Ok(Self { kind, binary })
     }
 

@@ -46,6 +46,18 @@ impl CoreStatus {
     }
 }
 
+/// 自管内核目录：PATH 里找不到内核时，proxytui 自己装到这里并自动发现。
+pub fn managed_core_path(kind: CoreKind) -> std::path::PathBuf {
+    let base = std::env::var_os("PROXYTUI_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            dirs::data_dir()
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                .join("proxytui")
+        });
+    base.join("cores").join(kind.binary())
+}
+
 pub fn repo(kind: CoreKind) -> &'static str {
     match kind {
         CoreKind::SingBox => "SagerNet/sing-box",
@@ -277,7 +289,7 @@ pub fn check(kind: CoreKind) -> CoreStatus {
         error: None,
     };
     if path.is_none() {
-        status.error = Some("未安装".into());
+        status.error = Some("未安装（高级 → 核心更新 可一键安装）".into());
         return status;
     }
     let checked = client(None).and_then(|c| Ok((c, runtime()?))).and_then(|(c, rt)| {
@@ -308,10 +320,11 @@ pub fn update(kind: CoreKind, force: bool) -> Result<String> {
 
 /// `proxy` 形如 `http://127.0.0.1:7890`，与 geo 更新一致：弱网/受限网络走本地代理。
 pub fn update_proxied(kind: CoreKind, force: bool, proxy: Option<&str>) -> Result<String> {
-    let spec = crate::CoreSpec::detect(kind)
-        .with_context(|| format!("未找到 {} 可执行文件，先在 PATH 中安装", kind.binary()))?;
-    let dest = spec.binary.clone();
-    let current = run_version(kind, &dest);
+    let installed = crate::CoreSpec::detect(kind).ok().map(|s| s.binary);
+    let dest = installed
+        .clone()
+        .unwrap_or_else(|| managed_core_path(kind));
+    let current = installed.as_ref().and_then(|p| run_version(kind, p));
 
     let client = client(proxy)?;
     let rt = runtime()?;
@@ -343,6 +356,8 @@ pub fn update_proxied(kind: CoreKind, force: bool, proxy: Option<&str>) -> Resul
     }
 
     let dir = dest.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("创建内核目录失败: {}", dir.display()))?;
     let tmp = dir.join(format!(".{}.new-{}", kind.binary(), std::process::id()));
     std::fs::write(&tmp, &raw).with_context(|| {
         format!(
@@ -359,27 +374,43 @@ pub fn update_proxied(kind: CoreKind, force: bool, proxy: Option<&str>) -> Resul
     }
 
     let backup = dir.join(format!("{}.bak", kind.binary()));
-    // 备份失败就不要替换：没有回滚手段时宁可不动原文件。
-    if let Err(e) = std::fs::copy(&dest, &backup) {
-        let _ = std::fs::remove_file(&tmp);
-        bail!("备份 {} 失败，已放弃更新: {e}", dest.display());
+    // 首次安装没有原文件；升级时备份失败就不要替换（没有回滚手段）。
+    let had_old = dest.is_file();
+    if had_old {
+        if let Err(e) = std::fs::copy(&dest, &backup) {
+            let _ = std::fs::remove_file(&tmp);
+            bail!("备份 {} 失败，已放弃更新: {e}", dest.display());
+        }
     }
     if let Err(e) = std::fs::rename(&tmp, &dest) {
         let _ = std::fs::remove_file(&tmp);
         bail!("替换 {} 失败: {e}", dest.display());
     }
     if run_version(kind, &dest).is_none() {
-        let _ = std::fs::rename(&backup, &dest);
+        if had_old {
+            let _ = std::fs::rename(&backup, &dest);
+        }
         bail!("替换后校验失败，已回滚 {}", kind.binary());
     }
-    let _ = std::fs::remove_file(&backup);
+    if had_old {
+        let _ = std::fs::remove_file(&backup);
+    }
 
-    Ok(format!(
-        "{} {} → {}",
-        kind.binary(),
-        current.unwrap_or_else(|| "?".into()),
-        latest
-    ))
+    if installed.is_none() {
+        Ok(format!(
+            "已安装 {} {} → {}",
+            kind.binary(),
+            latest,
+            dest.display()
+        ))
+    } else {
+        Ok(format!(
+            "{} {} → {}",
+            kind.binary(),
+            current.unwrap_or_else(|| "?".into()),
+            latest
+        ))
+    }
 }
 
 /// 更新所有“有更新”的内核，返回逐个结果。
@@ -387,7 +418,8 @@ pub fn update_outdated(proxy: Option<&str>) -> Vec<(CoreKind, Result<String>)> {
     let statuses = check_all();
     let mut out = Vec::new();
     for st in statuses {
-        if st.has_update() {
+        // 未安装的内核也走安装流程
+        if st.has_update() || st.path.is_none() {
             let result = update_proxied(st.kind, false, proxy);
             out.push((st.kind, result));
         }
