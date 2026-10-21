@@ -2301,6 +2301,8 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         key("t / T", "真实测速（选中 / 当前分组，会起内核）"),
         key("p / P", "tcping 快筛（直连 server:port，不起内核）"),
         key("u", "UDP 测试（经当前连接查 1.1.1.1:53）"),
+        key("B", "备份数据库到数据目录"),
+        key("E", "导出分享链接到数据目录"),
         key("Space", "标记/取消标记（标记后 t/T/p/P/d 作用于标记集）"),
         key("A", "全选 / 取消全选当前分组"),
         key("J / K", "原序模式下下移/上移节点（持久化）"),

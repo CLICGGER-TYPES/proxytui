@@ -583,6 +583,13 @@ impl App {
         if db_was_empty {
             app.alert = Some("数据库为空已重建，原数据不可恢复".into());
         }
+        // 首启最常见的中断：端口被别的代理占着，直接给可执行的提示。
+        if std::net::TcpListener::bind(("127.0.0.1", app.settings.mixed_port)).is_err() {
+            app.alert = Some(format!(
+                "端口 {} 已被占用：连接前改“网络 → 混合端口”",
+                app.settings.mixed_port
+            ));
+        }
         app.ensure_selectable();
         if let Some(e) = ruleset_error {
             app.set_error(format!("CN 规则集下载失败，已跳过国内直连: {e}"));
@@ -2182,6 +2189,37 @@ impl App {
             .get(self.settings_cursor)
             .copied()
             .unwrap_or(SettingsField::Core)
+    }
+
+    /// 备份数据库到数据目录（等价于 v2rayN 的“备份”菜单）。
+    pub fn backup_now(&mut self) {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let path = self.data_dir.join(format!("backup-{stamp}.db"));
+        match self.store.backup_to(&path) {
+            Ok(()) => self.set_status(format!("已备份到 {}", path.display())),
+            Err(e) => self.set_error(format!("备份失败: {e:#}")),
+        }
+    }
+
+    /// 导出分享链接到数据目录（TUI 无 stdout，写文件后提示路径）。
+    pub fn export_links(&mut self) {
+        let links: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|n| !n.info)
+            .filter_map(|n| n.raw_link.clone().filter(|s| !s.is_empty()))
+            .collect();
+        if links.is_empty() {
+            self.set_error("没有可导出的分享链接");
+            return;
+        }
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let path = self.data_dir.join(format!("export-{stamp}.txt"));
+        let body = links.join("\n") + "\n";
+        match std::fs::write(&path, body) {
+            Ok(()) => self.set_status(format!("已导出 {} 条链接到 {}", links.len(), path.display())),
+            Err(e) => self.set_error(format!("导出失败: {e:#}")),
+        }
     }
 
     /// UDP 测试：经当前连接的本地 SOCKS5 端口做 UDP ASSOCIATE + DNS 查询。

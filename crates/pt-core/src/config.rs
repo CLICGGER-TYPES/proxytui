@@ -915,9 +915,26 @@ pub fn mihomo_config_chain(
         );
     }
     root.insert("rules".into(), Value::Array(mihomo_rules(s)));
-    // mihomo 的 DNS 接管暂不启用：fallback DoH 直连在国内网络不可达，
-    // 关闭后由内核按域名转发给代理端解析，行为更稳定。
-    let _ = s.dns.enabled;
+    // DNS 设置对 mihomo 同样生效：直连 DNS 走 nameserver，远程 DoH 作为 fallback。
+    // fake-ip 只在显式开启时启用，避免默认改变解析行为。
+    if s.dns.enabled {
+        let mut dns = Map::new();
+        dns.insert("enable".into(), json!(true));
+        dns.insert("ipv6".into(), json!(true));
+        if !s.dns.direct.is_empty() {
+            dns.insert("nameserver".into(), json!([s.dns.direct]));
+            dns.insert("proxy-server-nameserver".into(), json!([s.dns.direct]));
+        }
+        if !s.dns.remote.is_empty() {
+            dns.insert("fallback".into(), json!([s.dns.remote]));
+            dns.insert("fallback-filter".into(), json!({ "geoip": true }));
+        }
+        if s.dns.fake_ip {
+            dns.insert("enhanced-mode".into(), json!("fake-ip"));
+            dns.insert("fake-ip-range".into(), json!(s.dns.fake_ip_range));
+        }
+        root.insert("dns".into(), Value::Object(dns));
+    }
 
     if s.tun.enabled {
         root.insert(

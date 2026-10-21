@@ -446,6 +446,8 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('J') if !groups_focus => app.move_node(1),
         KeyCode::Char('K') if !groups_focus => app.move_node(-1),
         KeyCode::Char('u') if !groups_focus => app.udp_test_current(),
+        KeyCode::Char('B') => app.backup_now(),
+        KeyCode::Char('E') if !groups_focus => app.export_links(),
         KeyCode::Char('p') if !groups_focus => app.tcping_selected(),
         KeyCode::Char('P') if !groups_focus => app.tcping_all(),
         KeyCode::Char('D') if !groups_focus => app.dedupe_action(),
