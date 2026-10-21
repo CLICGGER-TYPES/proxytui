@@ -1510,23 +1510,18 @@ fn mihomo_rules(s: &Settings) -> Vec<Value> {
             continue;
         }
         let action = mihomo_action(r.action);
+        // mihomo 的逻辑规则不支持 GEOSITE/GEOIP 作为子规则（实测 1.19.32 报错），
+        // 所以可组合的条件走 AND，geo 条件仍单独成条。
+        let mut atoms: Vec<String> = Vec::new();
+        let mut geos: Vec<String> = Vec::new();
+
         for d in &r.domains {
             match parse_domain_entry(d) {
-                Some(DomainEntry::Geosite(name)) => {
-                    rules.push(json!(format!("GEOSITE,{name},{action}")))
-                }
-                Some(DomainEntry::Keyword(k)) => {
-                    rules.push(json!(format!("DOMAIN-KEYWORD,{k},{action}")))
-                }
-                Some(DomainEntry::Regex(re)) => {
-                    rules.push(json!(format!("DOMAIN-REGEX,{re},{action}")))
-                }
-                Some(DomainEntry::Full(f)) => {
-                    rules.push(json!(format!("DOMAIN,{f},{action}")))
-                }
-                Some(DomainEntry::Suffix(suffix)) => {
-                    rules.push(json!(format!("DOMAIN-SUFFIX,{suffix},{action}")))
-                }
+                Some(DomainEntry::Geosite(name)) => geos.push(format!("GEOSITE,{name}")),
+                Some(DomainEntry::Keyword(k)) => atoms.push(format!("DOMAIN-KEYWORD,{k}")),
+                Some(DomainEntry::Regex(re)) => atoms.push(format!("DOMAIN-REGEX,{re}")),
+                Some(DomainEntry::Full(f)) => atoms.push(format!("DOMAIN,{f}")),
+                Some(DomainEntry::Suffix(suffix)) => atoms.push(format!("DOMAIN-SUFFIX,{suffix}")),
                 None => {}
             }
         }
@@ -1536,21 +1531,39 @@ fn mihomo_rules(s: &Settings) -> Vec<Value> {
                 continue;
             }
             if let Some(name) = ip.strip_prefix("geoip:") {
-                rules.push(json!(format!("GEOIP,{},{action}", name.to_uppercase())));
+                geos.push(format!("GEOIP,{}", name.to_uppercase()));
             } else {
-                rules.push(json!(format!("IP-CIDR,{ip},{action},no-resolve")));
+                atoms.push(format!("IP-CIDR,{ip},no-resolve"));
             }
         }
         for p in &r.ports {
             let p = p.trim();
             if !p.is_empty() {
-                rules.push(json!(format!("DST-PORT,{p},{action}")));
+                atoms.push(format!("DST-PORT,{p}"));
             }
         }
         if let Some(proc_name) = r.process.as_deref().filter(|x| !x.is_empty()) {
-            rules.push(json!(format!("PROCESS-NAME,{proc_name},{action}")));
+            atoms.push(format!("PROCESS-NAME,{proc_name}"));
+        }
+
+        // 与 sing-box 对齐：同一规则里的多个条件取交集（AND），而不是逐条 OR。
+        match atoms.len() {
+            0 => {}
+            1 => rules.push(json!(format!("{},{}", atoms[0], action))),
+            _ => {
+                let inner = atoms
+                    .iter()
+                    .map(|a| format!("({a})"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                rules.push(json!(format!("AND,({inner}),{action}")));
+            }
+        }
+        for g in geos {
+            rules.push(json!(format!("{g},{action}")));
         }
     }
+
     // 广告拦截在自定义规则之后、“绕过大陆”之前
     if s.routing.block_ads {
         rules.push(json!("GEOSITE,category-ads-all,REJECT"));
@@ -1598,7 +1611,62 @@ mod routing_tests {
         assert!(xr_rules.iter().any(|r| r["outboundTag"] == "block"));
 
         let mh = mihomo_config(&node, &s).unwrap();
-        assert!(mh.contains("DOMAIN-KEYWORD,ads,REJECT"));
+        // 多条件现在合成一条 AND（与 sing-box 的交集语义一致）
+        assert!(mh.contains("AND,("), "应生成 AND 规则:\n{mh}");
+        assert!(mh.contains("(DOMAIN-KEYWORD,ads)"));
+        assert!(mh.contains("(DOMAIN-SUFFIX,doubleclick.net)"));
+        assert!(mh.contains("(DST-PORT,443)"));
+    }
+
+    /// mihomo：同一规则里的多个可组合条件要走 AND，和 sing-box 取交集语义一致。
+    #[test]
+    fn mihomo_multi_condition_uses_and() {
+        let mut s = Settings::default();
+        s.routing.cn_direct = false;
+        s.routing.block_ads = false;
+        s.routing.rules.clear();
+        s.routing.rules.push(crate::settings::RouteRule {
+            name: "mix".into(),
+            enabled: true,
+            action: RouteAction::Block,
+            domains: vec!["domain:a.com".into()],
+            ip_cidrs: vec!["10.0.0.0/8".into()],
+            ports: vec!["443".into()],
+            process: None,
+        });
+        let node = crate::link::parse_link("trojan://pw@example.com:443#n")
+            .unwrap()
+            .remove(0);
+        let m = mihomo_config(&node, &s).unwrap();
+        assert!(
+            m.contains("AND,((DOMAIN-SUFFIX,a.com),(IP-CIDR,10.0.0.0/8,no-resolve),(DST-PORT,443)),REJECT"),
+            "缺少 AND 规则:\n{m}"
+        );
+    }
+
+    /// GEOSITE/GEOIP 不能作为 mihomo 逻辑子规则（1.19.32 实测报错），保持单独成条。
+    #[test]
+    fn mihomo_geosite_stays_atomic() {
+        let mut s = Settings::default();
+        s.routing.cn_direct = false;
+        s.routing.block_ads = false;
+        s.routing.rules.clear();
+        s.routing.rules.push(crate::settings::RouteRule {
+            name: "geo-mix".into(),
+            enabled: true,
+            action: RouteAction::Direct,
+            domains: vec!["geosite:cn".into()],
+            ip_cidrs: vec![],
+            ports: vec!["443".into()],
+            process: None,
+        });
+        let node = crate::link::parse_link("trojan://pw@example.com:443#n")
+            .unwrap()
+            .remove(0);
+        let m = mihomo_config(&node, &s).unwrap();
+        assert!(m.contains("GEOSITE,cn,DIRECT"), "缺少 geosite 规则:\n{m}");
+        assert!(m.contains("DST-PORT,443,DIRECT"), "缺少端口规则:\n{m}");
+        assert!(!m.contains("AND,(("), "geosite 不应进 AND:\n{m}");
     }
 
     /// 自定义规则和内置开关引用同一个 geosite 时，rule-set 标签不能重复。
@@ -1688,10 +1756,12 @@ mod domain_rule_tests {
         assert!(names.contains(&"regexp:^x.*"));
 
         let mh = mihomo_config(&node, &s).unwrap();
-        assert!(mh.contains("DOMAIN-SUFFIX,a.com,REJECT"));
-        assert!(mh.contains("DOMAIN-SUFFIX,b.com,REJECT"));
-        assert!(mh.contains("DOMAIN,c.com,REJECT"));
-        assert!(mh.contains("DOMAIN-KEYWORD,ads,REJECT"));
-        assert!(mh.contains("DOMAIN-REGEX,^x.*,REJECT"));
+        // 同一规则的多个域名条件合成一条 AND
+        assert!(mh.contains("(DOMAIN-SUFFIX,a.com)"), "{mh}");
+        assert!(mh.contains("(DOMAIN-SUFFIX,b.com)"));
+        assert!(mh.contains("(DOMAIN,c.com)"));
+        assert!(mh.contains("(DOMAIN-KEYWORD,ads)"));
+        assert!(mh.contains("(DOMAIN-REGEX,^x.*)"));
+        assert!(mh.contains(",REJECT"));
     }
 }
