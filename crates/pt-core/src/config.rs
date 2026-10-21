@@ -345,7 +345,10 @@ fn transport_value(t: &Transport) -> Result<Option<Value>> {
 /// 该 core 是否支持指定协议
 pub fn core_supports(core: CoreKind, protocol: Protocol) -> bool {
     match core {
-        CoreKind::SingBox => !matches!(protocol, Protocol::ShadowsocksR),
+        CoreKind::SingBox => !matches!(
+            protocol,
+            Protocol::ShadowsocksR | Protocol::WireGuard
+        ),
         CoreKind::Xray => matches!(
             protocol,
             Protocol::Vmess
@@ -355,7 +358,8 @@ pub fn core_supports(core: CoreKind, protocol: Protocol) -> bool {
                 | Protocol::Socks
                 | Protocol::Http
         ),
-        CoreKind::Mihomo => true,
+        // mihomo 1.19 实测不支持 shadowtls / 我们的 wireguard 生成器也未实现
+        CoreKind::Mihomo => !matches!(protocol, Protocol::ShadowTls | Protocol::WireGuard),
     }
 }
 
@@ -477,6 +481,31 @@ pub fn xray_config_chain(
     next: Option<&Node>,
     s: &Settings,
 ) -> Result<String> {
+    // Xray 的 geosite/geoip 规则必须有数据文件，否则内核会拒绝启动。
+    // 与其生成一份跑不起来的配置，不如明确告诉用户先更新 geo。
+    if !s.ruleset_dir.is_empty() {
+        let geo_dir = std::path::Path::new(&s.ruleset_dir)
+            .parent()
+            .map(|p| p.join("geo"))
+            .unwrap_or_else(|| std::path::PathBuf::from("geo"));
+        let has_geosite = geo_dir.join("geosite.dat").is_file();
+        let has_geoip = geo_dir.join("geoip.dat").is_file();
+        let enabled = s.routing.rules.iter().filter(|r| r.enabled);
+        let needs_geosite = s.routing.block_ads
+            || s.routing.cn_direct
+            || enabled
+                .clone()
+                .any(|r| r.domains.iter().any(|d| d.trim().starts_with("geosite:")));
+        let needs_geoip = s.routing.cn_direct
+            || enabled.into_iter().any(|r| r.ip_cidrs.iter().any(|i| i.trim().starts_with("geoip:")));
+        if (needs_geosite && !has_geosite) || (needs_geoip && !has_geoip) {
+            return Err(Error::Other(
+                "Xray 需要 geosite.dat/geoip.dat：请先运行 `proxytui geo-update` 或在 TUI 里更新 Geo"
+                    .into(),
+            ));
+        }
+    }
+
     let mut outbound = xray_outbound(node)?;
     let http_port = s.mixed_port.saturating_add(1);
 
@@ -949,7 +978,7 @@ fn mihomo_proxy(node: &Node) -> Result<Value> {
                 json!(require(node.password.as_deref(), "password")?),
             );
         }
-        Protocol::Shadowsocks | Protocol::ShadowsocksR => {
+        Protocol::Shadowsocks => {
             m.insert(
                 "cipher".into(),
                 json!(require(node.cipher.as_deref(), "cipher")?),
@@ -958,6 +987,43 @@ fn mihomo_proxy(node: &Node) -> Result<Value> {
                 "password".into(),
                 json!(require(node.password.as_deref(), "password")?),
             );
+        }
+        Protocol::ShadowsocksR => {
+            m.insert(
+                "cipher".into(),
+                json!(require(node.cipher.as_deref(), "cipher")?),
+            );
+            m.insert(
+                "password".into(),
+                json!(require(node.password.as_deref(), "password")?),
+            );
+            // mihomo 的 ssr 必须显式给出 obfs/protocol，否则直接拒收
+            let obfs = node
+                .extra
+                .get("ssr_obfs")
+                .and_then(|v| v.as_str())
+                .unwrap_or("plain");
+            let protocol = node
+                .extra
+                .get("ssr_protocol")
+                .and_then(|v| v.as_str())
+                .unwrap_or("origin");
+            m.insert("obfs".into(), json!(obfs));
+            m.insert("protocol".into(), json!(protocol));
+            if let Some(p) = node.extra.get("ssr_obfs-param").and_then(|v| v.as_str()) {
+                if !p.is_empty() {
+                    m.insert("obfs-param".into(), json!(p));
+                }
+            }
+            if let Some(p) = node
+                .extra
+                .get("ssr_protocol-param")
+                .and_then(|v| v.as_str())
+            {
+                if !p.is_empty() {
+                    m.insert("protocol-param".into(), json!(p));
+                }
+            }
         }
         Protocol::Tuic => {
             if let Some(u) = &node.uuid {
@@ -1393,6 +1459,15 @@ fn dns_server_json(addr: &str, tag: &str, detour: Option<&str>) -> Value {
     v
 }
 
+/// geo 文件是否就绪（ruleset_dir 的同级 geo 目录）。
+fn geo_file_exists(s: &Settings, name: &str) -> bool {
+    std::path::Path::new(&s.ruleset_dir)
+        .parent()
+        .map(|p| p.join("geo").join(name))
+        .map(|p| p.is_file())
+        .unwrap_or(false)
+}
+
 fn xray_rules(s: &Settings) -> Vec<Value> {
     if s.mode == RouteMode::Direct {
         return vec![json!({
@@ -1403,8 +1478,14 @@ fn xray_rules(s: &Settings) -> Vec<Value> {
         return vec![];
     }
 
+    // 不依赖 geo 文件：私网直连用显式 CIDR（否则干净环境下 Xray 直接启动失败）
     let mut rules = vec![json!({
-        "type": "field", "ip": ["geoip:private"], "outboundTag": "direct"
+        "type": "field",
+        "ip": [
+            "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+            "::1/128", "fc00::/7", "fe80::/10"
+        ],
+        "outboundTag": "direct"
     })];
     for r in &s.routing.rules {
         if !r.enabled {
@@ -1445,20 +1526,22 @@ fn xray_rules(s: &Settings) -> Vec<Value> {
         rules.push(Value::Object(m));
     }
 
-    // 广告拦截在自定义规则之后、“绕过大陆”之前
-    if s.routing.block_ads {
+    // 内置 geo 规则只在 geo 文件就绪时下发，避免干净环境启动失败
+    let has_geosite = geo_file_exists(s, "geosite.dat");
+    let has_geoip = geo_file_exists(s, "geoip.dat");
+    if s.routing.block_ads && has_geosite {
         rules.push(json!({
             "type": "field",
             "domain": ["geosite:category-ads-all"],
             "outboundTag": "block"
         }));
     }
-
-    // 自定义规则优先，最后才是绕过大陆
-    if s.routing.cn_direct {
+    if s.routing.cn_direct && has_geosite {
         rules.push(json!({
             "type": "field", "domain": ["geosite:cn"], "outboundTag": "direct"
         }));
+    }
+    if s.routing.cn_direct && has_geoip {
         rules.push(json!({
             "type": "field", "ip": ["geoip:cn"], "outboundTag": "direct"
         }));

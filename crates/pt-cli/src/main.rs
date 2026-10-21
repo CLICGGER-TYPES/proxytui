@@ -797,6 +797,19 @@ fn render(
     };
     let prev = find(prev)?;
     let next = find(next)?;
+    let core_kind = match core {
+        "xray" => pt_core::settings::CoreKind::Xray,
+        "mihomo" => pt_core::settings::CoreKind::Mihomo,
+        "sing-box" | "singbox" => pt_core::settings::CoreKind::SingBox,
+        other => bail!("未知内核: {other}（支持 sing-box | xray | mihomo）"),
+    };
+    if !pt_core::config::core_supports(core_kind, node.protocol) {
+        bail!(
+            "{} 不支持 {} 协议",
+            core,
+            node.protocol.scheme()
+        );
+    }
     let config = match core {
         "xray" => {
             settings.core = pt_core::settings::CoreKind::Xray;
@@ -806,7 +819,10 @@ fn render(
             settings.core = pt_core::settings::CoreKind::Mihomo;
             pt_core::config::mihomo_config_chain(node, prev, next, &settings)?
         }
-        _ => pt_core::config::singbox_config_chain(node, prev, next, &settings)?,
+        "sing-box" | "singbox" => {
+            pt_core::config::singbox_config_chain(node, prev, next, &settings)?
+        }
+        other => bail!("未知内核: {other}（支持 sing-box | xray | mihomo）"),
     };
     println!("{config}");
     Ok(())

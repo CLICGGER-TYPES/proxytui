@@ -951,8 +951,21 @@ impl App {
                 failures.push(format!("{kind}-{name}: {e:#}"));
             }
         }
+        if matches!(self.settings.core, CoreKind::Xray) {
+            let needs_geo = self.settings.routing.cn_direct
+                || self.settings.routing.block_ads
+                || self.settings.routing.rules.iter().filter(|r| r.enabled).any(|r| {
+                    r.domains.iter().any(|d| d.trim().starts_with("geosite:"))
+                        || r.ip_cidrs.iter().any(|i| i.trim().starts_with("geoip:"))
+                });
+            if needs_geo {
+                if let Err(e) = pt_app::geo::ensure_xray_geo(&self.geo_dir, false) {
+                    failures.push(format!("geo: {e:#}"));
+                }
+            }
+        }
         if !failures.is_empty() {
-            bail!("规则集下载失败: {}", failures.join("; "));
+            bail!("规则集/GEO 下载失败: {}", failures.join("; "));
         }
         Ok(())
     }
