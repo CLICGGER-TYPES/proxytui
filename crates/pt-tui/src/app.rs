@@ -297,6 +297,7 @@ pub struct App {
     pub routing_cursor: usize,
     /// 从哪个模式进入路由页，Esc 时返回原处（节点页 r 直达 / 设置页进入）
     pub routing_return: Mode,
+    pending_auto_connect: Option<Uuid>,
     pub pending_rule_delete: Option<usize>,
     pub pending_quit: bool,
     /// 待确认删除的重复节点（按指纹去重时收集）
@@ -415,16 +416,11 @@ impl App {
         let ruleset_dir = cache_dir.join("rulesets");
         let geo_dir = cache_dir.join("geo");
         settings.ruleset_dir = ruleset_dir.to_string_lossy().to_string();
-        let mut ruleset_error = None;
-        if settings.routing.cn_direct {
-            if let Err(e) = pt_app::ruleset::ensure_cn(&ruleset_dir) {
-                ruleset_error = Some(e.to_string());
-            }
-        }
-        // 广告规则集后台预取：打开“广告拦截”或添加广告预设时无需等待下载。
+        // 规则集全部后台预取：弱网时不能阻塞首帧（原先 ensure_cn 同步下载会黑屏）。
         {
             let dir = ruleset_dir.clone();
             std::thread::spawn(move || {
+                let _ = pt_app::ruleset::ensure_cn(&dir);
                 let _ = pt_app::ruleset::ensure_ads(&dir);
             });
         }
@@ -445,6 +441,7 @@ impl App {
         }
         let (auto_tx, auto_rx) = mpsc::channel();
         let manual_groups = store.groups()?;
+        let mut pending_auto: Option<Uuid> = None;
         let mut app = Self {
             store,
             supervisor: None,
@@ -471,6 +468,7 @@ impl App {
             settings_field: None,
             routing_cursor: 0,
             routing_return: Mode::Settings,
+            pending_auto_connect: None,
             pending_rule_delete: None,
             pending_quit: false,
             pending_dedupe: Vec::new(),
@@ -571,14 +569,9 @@ impl App {
             app.set_status(format!("已接管运行中的 core (pid {pid})"));
         } else {
             app.select_node_by_id(last_node);
-            if app.settings.auto_connect {
-                if let Some(node) = last_node
-                    .and_then(|id| app.nodes.iter().find(|n| n.id == id).cloned())
-                {
-                    if let Err(e) = app.connect(&node) {
-                        app.set_error(format!("恢复上次节点失败: {e}"));
-                    }
-                }
+            if app.settings.auto_connect && last_node.is_some() {
+                // 推迟到第一次 tick：先让界面出来，再进行可能阻塞的连接/下载。
+                pending_auto = last_node;
             }
         }
 
@@ -592,8 +585,9 @@ impl App {
             let avoid = [app.settings.api_port, app.settings.lan_port.unwrap_or(0)];
             if let Some(new) = pick_free_port(old, &avoid) {
                 app.settings.mixed_port = new;
+                app.save_settings();
                 app.alert = Some(format!(
-                    "混合端口 {old} 被占用，本次改用 {new}（可在 网络→混合端口 固定）"
+                    "混合端口 {old} 被占用，已改用 {new} 并保存（下次启动沿用）"
                 ));
             } else {
                 app.alert = Some(format!("端口 {old} 被占用且找不到空闲端口"));
@@ -603,12 +597,11 @@ impl App {
             let avoid = [app.settings.mixed_port, app.settings.lan_port.unwrap_or(0)];
             if let Some(new) = pick_free_port(app.settings.api_port, &avoid) {
                 app.settings.api_port = new;
+                app.save_settings();
             }
         }
+        app.pending_auto_connect = pending_auto;
         app.ensure_selectable();
-        if let Some(e) = ruleset_error {
-            app.set_error(format!("CN 规则集下载失败，已跳过国内直连: {e}"));
-        }
         Ok(app)
     }
 
@@ -2860,6 +2853,8 @@ impl App {
         if self.routing_cursor >= self.settings.routing.rules.len() {
             self.routing_cursor = self.settings.routing.rules.len().saturating_sub(1);
         }
+        // 从设置页进入时 Esc 回设置页；从节点页 r 进入时回节点页。
+        self.routing_return = Mode::Settings;
         self.mode = Mode::Routing;
     }
 
@@ -3896,6 +3891,16 @@ impl App {
 
     /// 订阅自动更新：定时检查到期订阅，后台线程拉取，主线程只收结果。
     pub fn tick(&mut self) {
+        if let Some(id) = self.pending_auto_connect.take() {
+            if !self.running {
+                if let Some(node) = self.nodes.iter().find(|n| n.id == id).cloned() {
+                    self.set_status("正在恢复上次节点…");
+                    if let Err(e) = self.connect(&node) {
+                        self.set_error(format!("恢复上次节点失败: {e}"));
+                    }
+                }
+            }
+        }
         let test_events: Vec<TestEvent> = match &self.test_rx {
             Some(rx) => rx.try_iter().collect(),
             None => Vec::new(),

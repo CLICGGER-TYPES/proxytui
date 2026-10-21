@@ -264,7 +264,9 @@ pub fn singbox_outbound(node: &Node) -> Result<Value> {
             return Err(Error::UnsupportedProtocol("sing-box 不支持 SSR".into()));
         }
         Protocol::WireGuard => {
-            return Err(Error::UnsupportedProtocol("WireGuard 暂未实现".into()));
+            return Err(Error::UnsupportedProtocol(
+                "WireGuard 只能作为主节点（sing-box endpoint），不支持链式".into(),
+            ));
         }
     };
     m.insert("type".into(), json!(ty));
@@ -1067,7 +1069,8 @@ pub fn mihomo_config_chain(
             dns.insert("fallback".into(), json!([s.dns.remote]));
             dns.insert("fallback-filter".into(), json!({ "geoip": true }));
         }
-        if s.dns.fake_ip {
+        // fake-ip 只有在 TUN 开启时才有意义（否则返回的地址没人接管）
+        if s.dns.fake_ip && s.tun.enabled {
             dns.insert("enhanced-mode".into(), json!("fake-ip"));
             dns.insert("fake-ip-range".into(), json!(s.dns.fake_ip_range));
         }

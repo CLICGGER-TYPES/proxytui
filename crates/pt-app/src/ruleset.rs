@@ -59,6 +59,8 @@ fn ensure_one(
     force: bool,
     proxy: Option<&str>,
 ) -> Result<bool> {
+    let start = std::time::Instant::now();
+    const BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
     std::fs::create_dir_all(dir)
         .with_context(|| format!("创建 ruleset 目录失败: {}", dir.display()))?;
     let dest = dir.join(name);
@@ -70,6 +72,10 @@ fn ensure_one(
         .build()?;
     let mut last_err = None;
     for url in urls {
+        if start.elapsed() > BUDGET {
+            last_err = Some("下载预算耗尽".to_string());
+            break;
+        }
         match rt.block_on(download(url, proxy)) {
             Ok(bytes) if bytes.len() > 32 => {
                 let tmp = dir.join(format!("{name}.tmp"));
@@ -88,7 +94,7 @@ fn ensure_one(
 }
 
 async fn download(url: &str, proxy: Option<&str>) -> Result<Vec<u8>> {
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(120));
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(25));
     if let Some(proxy) = proxy {
         builder = builder.proxy(reqwest::Proxy::all(proxy)?);
     }

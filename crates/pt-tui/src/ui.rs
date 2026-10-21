@@ -105,10 +105,23 @@ fn draw_compact(frame: &mut Frame, app: &App, area: Rect) {
     );
 
     let name_w = (area.width as usize).saturating_sub(8).max(4);
-    let items: Vec<ListItem> = app
-        .visible
-        .iter()
-        .filter_map(|i| app.nodes.get(*i))
+    let items: Vec<ListItem> = if app.focus == Focus::Groups {
+        app.groups
+            .iter()
+            .map(|g| {
+                ListItem::new(Line::from(vec![
+                    Span::styled(
+                        truncate_display(&g.label, name_w),
+                        Style::default().fg(TEXT),
+                    ),
+                    Span::styled(format!(" {}", g.count), Style::default().fg(MUTED)),
+                ]))
+            })
+            .collect()
+    } else {
+        app.visible
+            .iter()
+            .filter_map(|i| app.nodes.get(*i))
         .map(|n| {
             let lat = app
                 .latency
@@ -125,16 +138,26 @@ fn draw_compact(frame: &mut Frame, app: &App, area: Rect) {
                 Span::styled(lat, Style::default().fg(MUTED)),
             ]))
         })
-        .collect();
+        .collect()
+    };
     let list = List::new(items)
         .highlight_style(Style::default().bg(SURFACE2))
         .highlight_symbol("▸");
-    let mut st = ListState::default().with_selected(Some(app.selected));
+    let selected = if app.focus == Focus::Groups {
+        app.group_cursor
+    } else {
+        app.selected
+    };
+    let mut st = ListState::default().with_selected(Some(selected));
     frame.render_stateful_widget(list, chunks[1], &mut st);
 
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            "j/k Enter i , ? q",
+            if app.focus == Focus::Groups {
+                "j/k Enter n r d ? q"
+            } else {
+                "j/k Enter i r , ? q"
+            },
             Style::default().fg(MUTED),
         ))),
         chunks[2],
