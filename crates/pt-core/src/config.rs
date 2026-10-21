@@ -13,6 +13,15 @@ pub fn singbox_config_chain(
     next: Option<&Node>,
     s: &Settings,
 ) -> Result<String> {
+    if node.protocol == Protocol::WireGuard {
+        if prev.filter(|p| p.id != node.id).is_some() || next.filter(|n| n.id != node.id).is_some() {
+            return Err(Error::UnsupportedProtocol(
+                "WireGuard 暂不支持链式代理".into(),
+            ));
+        }
+        return singbox_wireguard_config(node, s);
+    }
+
     let mut outbound = singbox_outbound(node)?;
     if let Some(iface) = s.bind_interface.as_deref().filter(|x| !x.is_empty()) {
         outbound["bind_interface"] = json!(iface);
@@ -42,6 +51,47 @@ pub fn singbox_config_chain(
     outbounds.push(json!({ "type": "direct", "tag": "direct" }));
     outbounds.push(json!({ "type": "block", "tag": "block" }));
 
+    let inbounds = singbox_inbounds(s);
+
+    let final_out = match s.mode {
+        RouteMode::Direct => "direct",
+        RouteMode::Global => "proxy",
+        RouteMode::Rule => s.routing.final_action.outbound(),
+    };
+    let (rules, rule_sets) = singbox_route(s);
+
+    let mut config = json!({
+        "log": {
+            "level": s.log_level,
+            "timestamp": true,
+        },
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "route": {
+            "rules": rules,
+            "final": final_out,
+            "auto_detect_interface": s.bind_interface.is_none(),
+        },
+        "experimental": {
+            "clash_api": {
+                "external_controller": format!("127.0.0.1:{}", s.api_port),
+                "secret": "",
+            },
+        },
+    });
+    if !rule_sets.is_empty() {
+        config["route"]["rule_set"] = Value::Array(rule_sets);
+    }
+    if s.dns.enabled {
+        config["dns"] = singbox_dns(s);
+        // sing-box 1.12+ 要求显式指定默认域名解析器
+        config["route"]["default_domain_resolver"] = json!("local");
+    }
+
+    serde_json::to_string_pretty(&config).map_err(Error::Json)
+}
+
+fn singbox_inbounds(s: &Settings) -> Vec<Value> {
     let mut mixed = json!({
         "type": "mixed",
         "tag": "mixed-in",
@@ -87,6 +137,73 @@ pub fn singbox_config_chain(
         }));
     }
 
+    inbounds
+}
+
+/// WireGuard 在 sing-box 1.11+ 是 endpoint 而不是 outbound。
+fn singbox_wg_endpoint(node: &Node) -> Result<Value> {
+    let extra = &node.extra;
+    let private_key = extra
+        .get("wg_private_key")
+        .and_then(|v| v.as_str())
+        .or(node.password.as_deref())
+        .filter(|s| !s.is_empty())
+        .ok_or(Error::MissingField("private key"))?
+        .to_string();
+    let public_key = extra
+        .get("wg_public_key")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or(Error::MissingField("publickey"))?
+        .to_string();
+
+    let mut peer = json!({
+        "address": node.server,
+        "port": node.port,
+        "public_key": public_key,
+        "allowed_ips": ["0.0.0.0/0", "::/0"],
+    });
+    if let Some(psk) = extra.get("wg_preshared_key").and_then(|v| v.as_str()) {
+        if !psk.is_empty() {
+            peer["pre_shared_key"] = json!(psk);
+        }
+    }
+    if let Some(reserved) = extra.get("wg_reserved").and_then(|v| v.as_str()) {
+        let nums: Vec<u8> = reserved
+            .split(',')
+            .filter_map(|s| s.trim().parse::<u8>().ok())
+            .collect();
+        if nums.len() == 3 {
+            peer["reserved"] = json!(nums);
+        }
+    }
+
+    let address = extra
+        .get("wg_address")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(Error::MissingField("address"))?;
+    let addrs: Vec<String> = address
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut endpoint = json!({
+        "type": "wireguard",
+        "tag": "proxy",
+        "address": addrs,
+        "private_key": private_key,
+        "peers": [peer],
+    });
+    if let Some(mtu) = extra.get("wg_mtu").and_then(|v| v.as_u64()) {
+        endpoint["mtu"] = json!(mtu);
+    }
+    Ok(endpoint)
+}
+
+fn singbox_wireguard_config(node: &Node, s: &Settings) -> Result<String> {
+    let endpoint = singbox_wg_endpoint(node)?;
     let final_out = match s.mode {
         RouteMode::Direct => "direct",
         RouteMode::Global => "proxy",
@@ -95,12 +212,13 @@ pub fn singbox_config_chain(
     let (rules, rule_sets) = singbox_route(s);
 
     let mut config = json!({
-        "log": {
-            "level": s.log_level,
-            "timestamp": true,
-        },
-        "inbounds": inbounds,
-        "outbounds": outbounds,
+        "log": { "level": s.log_level, "timestamp": true },
+        "inbounds": singbox_inbounds(s),
+        "endpoints": [endpoint],
+        "outbounds": [
+            { "type": "direct", "tag": "direct" },
+            { "type": "block", "tag": "block" }
+        ],
         "route": {
             "rules": rules,
             "final": final_out,
@@ -118,10 +236,8 @@ pub fn singbox_config_chain(
     }
     if s.dns.enabled {
         config["dns"] = singbox_dns(s);
-        // sing-box 1.12+ 要求显式指定默认域名解析器
         config["route"]["default_domain_resolver"] = json!("local");
     }
-
     serde_json::to_string_pretty(&config).map_err(Error::Json)
 }
 
@@ -345,10 +461,7 @@ fn transport_value(t: &Transport) -> Result<Option<Value>> {
 /// 该 core 是否支持指定协议
 pub fn core_supports(core: CoreKind, protocol: Protocol) -> bool {
     match core {
-        CoreKind::SingBox => !matches!(
-            protocol,
-            Protocol::ShadowsocksR | Protocol::WireGuard
-        ),
+        CoreKind::SingBox => !matches!(protocol, Protocol::ShadowsocksR),
         CoreKind::Xray => matches!(
             protocol,
             Protocol::Vmess
@@ -358,8 +471,8 @@ pub fn core_supports(core: CoreKind, protocol: Protocol) -> bool {
                 | Protocol::Socks
                 | Protocol::Http
         ),
-        // mihomo 1.19 实测不支持 shadowtls / 我们的 wireguard 生成器也未实现
-        CoreKind::Mihomo => !matches!(protocol, Protocol::ShadowTls | Protocol::WireGuard),
+        // mihomo 1.19 实测不支持 shadowtls
+        CoreKind::Mihomo => !matches!(protocol, Protocol::ShadowTls),
     }
 }
 
@@ -397,6 +510,31 @@ mod tests {
             .iter()
             .any(|i| i["type"] == "tun");
         assert!(has_tun, "TUN 入站缺失: {}", v["inbounds"]);
+    }
+
+    #[test]
+    fn wireguard_singbox_endpoint_and_mihomo_proxy() {
+        let node = crate::link::parse_link(
+            "wireguard://yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=@162.159.192.1:2408?publickey=bmXOC%2BF1FxEMF9dyiK2H5%2F1SUtzH0JuVo51h2wPfgyo%3D&address=172.16.0.2%2F32&mtu=1280&reserved=0,0,0#WG",
+        )
+        .unwrap()
+        .remove(0);
+        let s = Settings::default();
+
+        let sb: Value = serde_json::from_str(&singbox_config(&node, &s).unwrap()).unwrap();
+        let ep = &sb["endpoints"][0];
+        assert_eq!(ep["type"], "wireguard");
+        assert_eq!(ep["tag"], "proxy");
+        assert_eq!(ep["peers"][0]["address"], "162.159.192.1");
+        assert_eq!(ep["peers"][0]["reserved"], json!([0, 0, 0]));
+        assert_eq!(sb["route"]["final"], "proxy");
+
+        let mh = mihomo_config(&node, &s).unwrap();
+        assert!(mh.contains("type: wireguard"), "{mh}");
+        assert!(mh.contains("private-key:"));
+        assert!(mh.contains("public-key:"));
+        assert!(mh.contains("ip: 172.16.0.2"));
+        assert!(mh.contains("reserved:"));
     }
 
     #[test]
@@ -1062,7 +1200,52 @@ fn mihomo_proxy(node: &Node) -> Result<Value> {
             }
         }
         Protocol::WireGuard => {
-            return Err(Error::UnsupportedProtocol("WireGuard 暂未实现".into()));
+            let extra = &node.extra;
+            let private_key = extra
+                .get("wg_private_key")
+                .and_then(|v| v.as_str())
+                .or(node.password.as_deref())
+                .filter(|s| !s.is_empty())
+                .ok_or(Error::MissingField("private key"))?;
+            let public_key = extra
+                .get("wg_public_key")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or(Error::MissingField("publickey"))?;
+            let address = extra
+                .get("wg_address")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .ok_or(Error::MissingField("address"))?;
+            let ip = address
+                .split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches("/32")
+                .trim_end_matches("/128")
+                .to_string();
+            m.insert("private-key".into(), json!(private_key));
+            m.insert("public-key".into(), json!(public_key));
+            m.insert("ip".into(), json!(ip));
+            m.insert("udp".into(), json!(true));
+            if let Some(psk) = extra.get("wg_preshared_key").and_then(|v| v.as_str()) {
+                if !psk.is_empty() {
+                    m.insert("pre-shared-key".into(), json!(psk));
+                }
+            }
+            if let Some(mtu) = extra.get("wg_mtu").and_then(|v| v.as_u64()) {
+                m.insert("mtu".into(), json!(mtu));
+            }
+            if let Some(reserved) = extra.get("wg_reserved").and_then(|v| v.as_str()) {
+                let nums: Vec<u8> = reserved
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<u8>().ok())
+                    .collect();
+                if nums.len() == 3 {
+                    m.insert("reserved".into(), json!(nums));
+                }
+            }
         }
     }
 

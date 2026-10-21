@@ -54,11 +54,60 @@ pub fn parse_link(input: &str) -> Result<Vec<Node>> {
             parse_simple_proxy(line, &scheme)?
         }
         "ssh" => parse_ssh(line)?,
+        "wireguard" | "wg" => parse_wireguard(line)?,
         other => return Err(Error::UnsupportedProtocol(other.to_string())),
     };
     let mut node = node;
     node.raw_link = Some(line.to_string());
     Ok(vec![node])
+}
+
+// ---------------------------------------------------------------- wireguard
+
+/// wireguard://<private_key>@<host>:<port>?publickey=..&presharedkey=..&address=..&mtu=..&reserved=..#name
+fn parse_wireguard(line: &str) -> Result<Node> {
+    let url = Url::parse(line)?;
+    let server = url
+        .host_str()
+        .ok_or(Error::MissingField("host"))?
+        .to_string();
+    let port = url.port().unwrap_or(51820);
+    let private_key = pct_decode(url.username());
+    if private_key.is_empty() {
+        return Err(Error::MissingField("private key"));
+    }
+    let public_key = q(&query_map(&url), "publickey")
+        .map(pct_decode)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(Error::MissingField("publickey"))?;
+    let name = pct_decode(url.fragment().unwrap_or(""));
+    let m = query_map(&url);
+
+    let mut node = Node::new(
+        friendly_name(&name, &server, port),
+        Protocol::WireGuard,
+        server,
+        port,
+    );
+    node.password = Some(private_key.clone());
+    node.extra
+        .insert("wg_private_key".into(), Value::String(private_key));
+    node.extra
+        .insert("wg_public_key".into(), Value::String(public_key));
+    if let Some(v) = q(&m, "presharedkey").map(pct_decode).filter(|s| !s.is_empty()) {
+        node.extra
+            .insert("wg_preshared_key".into(), Value::String(v));
+    }
+    if let Some(v) = q(&m, "address").map(pct_decode).filter(|s| !s.is_empty()) {
+        node.extra.insert("wg_address".into(), Value::String(v));
+    }
+    if let Some(v) = q(&m, "mtu").and_then(|v| v.parse::<u16>().ok()) {
+        node.extra.insert("wg_mtu".into(), Value::from(v));
+    }
+    if let Some(v) = q(&m, "reserved").map(pct_decode).filter(|s| !s.is_empty()) {
+        node.extra.insert("wg_reserved".into(), Value::String(v));
+    }
+    Ok(node)
 }
 
 // ---------------------------------------------------------------- helpers
@@ -671,6 +720,28 @@ fn parse_ssh(line: &str) -> Result<Node> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn parses_wireguard_link() {
+        let line = "wireguard://yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=@162.159.192.1:2408?publickey=bmXOC%2BF1FxEMF9dyiK2H5%2F1SUtzH0JuVo51h2wPfgyo%3D&address=172.16.0.2%2F32&mtu=1280&reserved=0,0,0#WG";
+        let node = parse_link(line).unwrap().remove(0);
+        assert_eq!(node.protocol, Protocol::WireGuard);
+        assert_eq!(node.server, "162.159.192.1");
+        assert_eq!(node.port, 2408);
+        assert_eq!(node.name, "WG");
+        assert_eq!(
+            node.extra.get("wg_public_key").and_then(|v| v.as_str()),
+            Some("bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=")
+        );
+        assert_eq!(
+            node.extra.get("wg_address").and_then(|v| v.as_str()),
+            Some("172.16.0.2/32")
+        );
+        assert_eq!(
+            node.extra.get("wg_mtu").and_then(|v| v.as_u64()),
+            Some(1280)
+        );
+    }
     use super::*;
 
     #[test]

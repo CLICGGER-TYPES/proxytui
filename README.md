@@ -8,7 +8,7 @@
 - 订阅设置：地址、更多地址（多地址合并去重）、启用、自动更新间隔、UA、请求头、别名正则过滤、排序（名称/延迟）、指定核心、备注
 - 手动分组备注（分组页 e）
 - 保留并标记机场的“剩余流量 / 套餐到期 / 导航页”等信息条目（ℹ 图标，可查看，不可连接、不参与测速）
-- 协议：vmess、vless（含 REALITY）、trojan、shadowsocks、hysteria2、tuic、anytls、socks、http、ssh
+- 协议：vmess、vless（含 REALITY）、trojan、shadowsocks、hysteria2、tuic、anytls、socks、http、ssh、wireguard（sing-box endpoint / mihomo wireguard）
 - 三种核心：sing-box（默认）、Xray、mihomo，可在设置中切换
 - 分组：全部（所有节点）/ 每个订阅自动成组 / 手动分组（新建、重命名、移动节点）
 - 连接策略：手动选择 / 自动最快（设置页 基础 → 连接策略）
