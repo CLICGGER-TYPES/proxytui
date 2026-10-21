@@ -21,6 +21,30 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     // 先清屏，避免切换分组/缩放后旧表格残留成单列字符
     frame.render_widget(Clear, area);
+    // 低于最小可用尺寸时不再硬挤：弹窗与面板互相覆盖比“提示放大”更糟。
+    if area.width < 60 || area.height < 16 {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    "窗口太小",
+                    Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    format!("当前 {}x{}，请放大到至少 80x24", area.width, area.height),
+                    Style::default().fg(MUTED),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "q 退出  ·  ? 仍可查看帮助",
+                    Style::default().fg(BORDER),
+                )),
+            ])
+            .alignment(Alignment::Center),
+            area,
+        );
+        return;
+    }
     let chunks = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(if app.testing { 1 } else { 0 }),
@@ -96,6 +120,14 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
         Span::styled("节点 ", Style::default().fg(MUTED)),
         Span::styled(active, Style::default().fg(ACCENT)),
     ];
+
+    if let Some(alert) = &app.alert {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            format!("⚠ {alert}"),
+            Style::default().fg(RED).add_modifier(Modifier::BOLD),
+        ));
+    }
 
     if let Some(t) = app.traffic {
         spans.push(Span::raw("  "));

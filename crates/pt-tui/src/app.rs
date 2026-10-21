@@ -147,7 +147,7 @@ impl SettingsCategory {
     }
 }
 
-pub const SETTINGS_ITEMS: usize = 26;
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupOp {
@@ -248,6 +248,8 @@ pub struct App {
     pub search: String,
     pub status: String,
     pub status_error: bool,
+    /// 会话级告警（如数据库被重建），不会被状态栏刷新冲掉
+    pub alert: Option<String>,
     pub core_version: String,
     pub latency: HashMap<Uuid, Option<u32>>,
     pub speed: HashMap<Uuid, f64>,
@@ -277,6 +279,9 @@ pub struct App {
     geo_inflight: bool,
     last_geo_check: Instant,
     last_traffic_sample: Option<(Instant, u64, u64)>,
+    last_core_check: Instant,
+    /// 预填输入框时的“首次输入替换全部”状态
+    pub input_replace: bool,
     pub testing: bool,
     pub test_done: usize,
     pub test_total: usize,
@@ -303,7 +308,9 @@ impl App {
                     .unwrap_or_else(|| PathBuf::from("."))
                     .join("proxytui")
             });
-        let store = Store::open(data_dir.join("proxytui.db"))?;
+        let db_path = data_dir.join("proxytui.db");
+        let db_was_empty = db_path.metadata().map(|m| m.len() == 0).unwrap_or(false);
+        let store = Store::open(&db_path)?;
         let history_node = store.traffic_node_totals().unwrap_or_default();
         let history_sub = store.traffic_sub_totals().unwrap_or_default();
         let mut settings = store.settings()?;
@@ -394,6 +401,7 @@ impl App {
             search: String::new(),
             status: "就绪".into(),
             status_error: false,
+            alert: None,
             core_version: String::new(),
             latency: HashMap::new(),
             speed: HashMap::new(),
@@ -422,6 +430,8 @@ impl App {
             geo_inflight: false,
             last_geo_check: Instant::now(),
             last_traffic_sample: None,
+            last_core_check: Instant::now(),
+            input_replace: false,
             testing: false,
             test_done: 0,
             test_total: 0,
@@ -467,6 +477,9 @@ impl App {
             }
         }
 
+        if db_was_empty {
+            app.alert = Some("数据库为空已重建，原数据不可恢复".into());
+        }
         app.ensure_selectable();
         if let Some(e) = ruleset_error {
             app.set_error(format!("CN 规则集下载失败，已跳过国内直连: {e}"));
@@ -830,6 +843,8 @@ impl App {
         }
 
         if let Err(e) = self.connect(&node) {
+            self.running = false;
+            self.active_node = None;
             self.set_error(format!("连接失败: {e}"));
         }
     }
@@ -959,6 +974,11 @@ impl App {
     }
 
     pub fn input_insert(&mut self, c: char) {
+        if self.input_replace {
+            self.input.clear();
+            self.input_from_end = 0;
+            self.input_replace = false;
+        }
         let idx = self.input_index();
         self.input.insert(idx, c);
         if self.input_kind == InputKind::Search {
@@ -968,6 +988,7 @@ impl App {
     }
 
     pub fn input_backspace(&mut self) {
+        self.input_replace = false;
         let idx = self.input_index();
         if let Some((prev, _)) = self.input[..idx].char_indices().next_back() {
             self.input.replace_range(prev..idx, "");
@@ -979,6 +1000,7 @@ impl App {
     }
 
     pub fn input_delete(&mut self) {
+        self.input_replace = false;
         let idx = self.input_index();
         if let Some((_, ch)) = self.input[idx..].char_indices().next() {
             self.input.replace_range(idx..idx + ch.len_utf8(), "");
@@ -987,6 +1009,7 @@ impl App {
 
     /// delta：-1 左移，+1 右移
     pub fn input_move(&mut self, delta: isize) {
+        self.input_replace = false;
         let chars = self.input.chars().count();
         let cur = chars.saturating_sub(self.input_from_end);
         let next = (cur as isize + delta).clamp(0, chars as isize) as usize;
@@ -2040,6 +2063,7 @@ impl App {
             _ => String::new(),
         };
         self.input_kind = InputKind::SettingValue;
+        self.input_replace = true;
         self.mode = Mode::Input;
     }
 
@@ -2738,7 +2762,11 @@ impl App {
         };
         match self.connect(&node) {
             Ok(_) => self.set_status(format!("core 已重启: {}", node.name)),
-            Err(e) => self.set_error(format!("重启失败: {e}")),
+            Err(e) => {
+                self.running = false;
+                self.active_node = None;
+                self.set_error(format!("重启失败: {e}"));
+            }
         }
     }
 
@@ -3119,6 +3147,24 @@ impl App {
                     }
                     self.set_error(format!("自动更新失败: {e}"));
                 }
+            }
+        }
+
+        // core 存活看护：子进程退出/接管进程消失时立刻把状态改回“已停止”，
+        // 否则界面会一直显示“运行中/已连接”，用户以为还在走代理。
+        if self.running && self.last_core_check.elapsed() >= Duration::from_secs(2) {
+            self.last_core_check = Instant::now();
+            let alive = self
+                .supervisor
+                .as_mut()
+                .map(|s| s.is_alive())
+                .unwrap_or(false);
+            if !alive {
+                self.running = false;
+                self.active_node = None;
+                self.traffic = None;
+                let _ = self.proxy.clear();
+                self.set_error("core 已退出，代理已断开（按 R 重启）");
             }
         }
 

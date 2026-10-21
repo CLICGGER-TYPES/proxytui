@@ -129,6 +129,17 @@ impl Supervisor {
         process_alive(pid, expected).then_some(pid)
     }
 
+    /// core 是否还活着：自己起的看子进程状态，接管来的看进程与 comm。
+    pub fn is_alive(&mut self) -> bool {
+        if let Some(child) = self.child.as_mut() {
+            return child.try_wait().ok().flatten().is_none();
+        }
+        if let Some(pid) = self.adopted_pid {
+            return process_alive(pid, self.spec.kind.binary());
+        }
+        false
+    }
+
     pub fn adopt(&mut self, pid: i32) {
         self.adopted_pid = Some(pid);
         self.push_log(format!("[core] 已接管运行中的进程 pid={pid}"));
