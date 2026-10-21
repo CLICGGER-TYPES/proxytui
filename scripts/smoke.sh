@@ -21,7 +21,7 @@ for (data,) in c.execute("select data from nodes"):
     n = json.loads(data)
     if n.get("info"):
         continue
-    if kind == "xray" and n.get("protocol") not in ("vless", "vmess", "trojan", "ss"):
+    if kind == "xray" and n.get("protocol") not in ("vless", "vmess", "trojan", "shadowsocks"):
         continue
     print(n["id"])
     break
@@ -32,6 +32,14 @@ echo "== binary =="
 [ -x "$BIN" ] && ok "$BIN" || { bad "binary not executable: $BIN"; exit 1; }
 "$BIN" doctor > "$TMP/doctor.txt" 2>&1 && ok "doctor runs" || bad "doctor failed"
 grep -q '\[miss\]' "$TMP/doctor.txt" && bad "missing core:\n$(cat "$TMP/doctor.txt")" || ok "three cores detected"
+
+# Xray 需要 geo 数据目录（与数据目录同级缓存）
+if [ -n "${PROXYTUI_DATA_DIR:-}" ]; then
+  GEO_DIR="$PROXYTUI_DATA_DIR/cache/geo"
+else
+  GEO_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/proxytui/geo"
+fi
+export XRAY_LOCATION_ASSET="${XRAY_LOCATION_ASSET:-$GEO_DIR}"
 
 echo "== config generation =="
 SB="$(pick any)"

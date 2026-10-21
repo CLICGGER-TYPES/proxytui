@@ -141,15 +141,25 @@ fn data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("./proxytui-data"))
 }
 
+/// 与 TUI 一致的缓存目录规则：设了 PROXYTUI_DATA_DIR 就跟着数据目录走，
+/// 否则用 XDG cache。这样测试/多实例能完全隔离。
+fn cache_dir() -> PathBuf {
+    if std::env::var_os("PROXYTUI_DATA_DIR").is_some() {
+        data_dir().join("cache")
+    } else {
+        dirs::cache_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("proxytui")
+    }
+}
+
 fn open_store() -> Result<Store> {
     Store::open(data_dir().join("proxytui.db"))
 }
 
 fn settings_with_rulesets(store: &Store) -> Result<pt_core::settings::Settings> {
     let mut settings = store.settings()?;
-    let dir = dirs::cache_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("proxytui/rulesets");
+    let dir = cache_dir().join("rulesets");
     settings.ruleset_dir = dir.to_string_lossy().to_string();
     if settings.routing.cn_direct {
         let _ = pt_app::ruleset::ensure_cn(&dir);
@@ -407,9 +417,7 @@ fn daemon() -> Result<()> {
             pt_core::config::mihomo_config(node, &settings)?
         }
     };
-    let run_dir = dirs::cache_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("proxytui/run");
+    let run_dir = cache_dir().join("run");
     let spec = pt_app::CoreSpec::detect(settings.core)?;
     let mut sup = pt_app::Supervisor::new(spec, &run_dir);
     if settings.core == pt_core::settings::CoreKind::Xray {
@@ -471,9 +479,7 @@ fn selftest(what: &str) -> Result<()> {
                 println!("UNAVAILABLE: gsettings / org.gnome.system.proxy not usable");
                 return Ok(());
             }
-            let cache = dirs::cache_dir()
-                .unwrap_or_else(|| std::path::PathBuf::from("."))
-                .join("proxytui");
+            let cache = cache_dir();
             let proxy = pt_app::SystemProxy::new(cache);
             let before = gs_get("mode")?;
             println!("before mode: {before}");
