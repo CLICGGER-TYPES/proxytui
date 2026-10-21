@@ -1333,20 +1333,34 @@ impl App {
             self.set_error("没有可更新的订阅");
             return;
         }
+        // 手动更新也走后台线程：拉取/解析/入库不阻塞 TUI。
+        let mut started = 0usize;
         for sub in targets {
-            match self.refresh_subscription(&sub) {
-                Ok(stats) => {
-                    let _ = self.reload();
-                    self.set_status(format!(
-                        "订阅已更新: +{} ~{} 保留{} -{}",
-                        stats.added, stats.updated, stats.preserved, stats.removed
-                    ));
-                }
-                Err(e) => {
-                    self.set_error(format!("订阅更新失败: {e}"));
-                    return;
-                }
+            if self.auto_inflight.contains(&sub.id) {
+                continue;
             }
+            self.auto_inflight.insert(sub.id);
+            started += 1;
+            let tx = self.auto_tx.clone();
+            let data_dir = self.data_dir.clone();
+            let timeout = Duration::from_secs(self.settings.fetch_timeout_secs);
+            let convert = if self.settings.sub_convert_url.trim().is_empty() {
+                None
+            } else {
+                Some(self.settings.sub_convert_url.clone())
+            };
+            std::thread::spawn(move || {
+                let result = update_subscription_worker(&data_dir, &sub, timeout, convert);
+                let _ = tx.send(AutoEvent {
+                    sub_id: sub.id,
+                    result,
+                });
+            });
+        }
+        if started == 0 {
+            self.set_status("订阅正在更新中…");
+        } else {
+            self.set_status(format!("正在更新 {started} 个订阅…"));
         }
     }
 
@@ -4068,7 +4082,7 @@ impl App {
                 Ok(stats) => {
                     let _ = self.reload();
                     self.set_status(format!(
-                        "自动更新订阅: +{} ~{} 保留{} -{}",
+                        "订阅更新完成: +{} ~{} 保留{} -{}",
                         stats.added, stats.updated, stats.preserved, stats.removed
                     ));
                 }

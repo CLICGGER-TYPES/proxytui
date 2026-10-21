@@ -22,27 +22,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // 先清屏，避免切换分组/缩放后旧表格残留成单列字符
     frame.render_widget(Clear, area);
     // 低于最小可用尺寸时不再硬挤：弹窗与面板互相覆盖比“提示放大”更糟。
-    if area.width < 60 || area.height < 16 {
+    if area.width < 30 || area.height < 8 {
         frame.render_widget(
-            Paragraph::new(vec![
-                Line::from(""),
-                Line::from(Span::styled(
-                    "窗口太小",
-                    Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
-                )),
-                Line::from(Span::styled(
-                    format!("当前 {}x{}，请放大到至少 80x24", area.width, area.height),
-                    Style::default().fg(MUTED),
-                )),
-                Line::from(""),
-                Line::from(Span::styled(
-                    "q 退出  ·  ? 仍可查看帮助",
-                    Style::default().fg(BORDER),
-                )),
-            ])
-            .alignment(Alignment::Center),
+            Paragraph::new(Line::from(Span::styled(
+                "窗口太小",
+                Style::default().fg(YELLOW),
+            ))),
             area,
         );
+        return;
+    }
+    if area.width < 60 || area.height < 16 {
+        draw_compact(frame, app, area);
         return;
     }
     let chunks = Layout::vertical([
@@ -84,6 +75,101 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 }
 
 // ---------------------------------------------------------------- header
+
+/// 窄/矮终端的最小可用视图：状态 + 节点列表 + 关键键位，弹窗降级为单行。
+fn draw_compact(frame: &mut Frame, app: &App, area: Rect) {
+    let chunks = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(2),
+        Constraint::Length(1),
+    ])
+    .split(area);
+
+    let state = if app.running { "●" } else { "○" };
+    let node = app
+        .active_node
+        .and_then(|id| app.nodes.iter().find(|n| n.id == id))
+        .map(|n| n.name.clone())
+        .unwrap_or_else(|| "未连接".into());
+    let head = format!(
+        "{state} {} {node} | {}",
+        app.settings.core.binary(),
+        app.status
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            truncate_display(&head, area.width as usize),
+            Style::default().fg(TEXT),
+        ))),
+        chunks[0],
+    );
+
+    let name_w = (area.width as usize).saturating_sub(8).max(4);
+    let items: Vec<ListItem> = app
+        .visible
+        .iter()
+        .filter_map(|i| app.nodes.get(*i))
+        .map(|n| {
+            let lat = app
+                .latency
+                .get(&n.id)
+                .and_then(|x| *x)
+                .map(|ms| format!("{ms}ms"))
+                .unwrap_or_else(|| "--".into());
+            ListItem::new(Line::from(vec![
+                Span::styled(
+                    truncate_display(&display_name(&n.name), name_w),
+                    Style::default().fg(if n.info { MUTED } else { TEXT }),
+                ),
+                Span::raw(" "),
+                Span::styled(lat, Style::default().fg(MUTED)),
+            ]))
+        })
+        .collect();
+    let list = List::new(items)
+        .highlight_style(Style::default().bg(SURFACE2))
+        .highlight_symbol("▸");
+    let mut st = ListState::default().with_selected(Some(app.selected));
+    frame.render_stateful_widget(list, chunks[1], &mut st);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "j/k Enter i , ? q",
+            Style::default().fg(MUTED),
+        ))),
+        chunks[2],
+    );
+
+    if app.mode == Mode::Input {
+        let h = 3.min(area.height);
+        let r = Rect {
+            x: 0,
+            y: area.height.saturating_sub(h),
+            width: area.width,
+            height: h,
+        };
+        frame.render_widget(Clear, r);
+        frame.render_widget(
+            Paragraph::new(Line::from(format!("> {}", app.input)))
+                .block(Block::bordered().border_style(Style::default().fg(ACCENT))),
+            r,
+        );
+    } else if app.mode == Mode::Confirm {
+        let h = 3.min(area.height);
+        let r = Rect {
+            x: 0,
+            y: area.height.saturating_sub(h),
+            width: area.width,
+            height: h,
+        };
+        frame.render_widget(Clear, r);
+        frame.render_widget(
+            Paragraph::new(Line::from("确认? y / n"))
+                .block(Block::bordered().border_style(Style::default().fg(RED))),
+            r,
+        );
+    }
+}
 
 fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     let state_dot = if app.running { "●" } else { "○" };
