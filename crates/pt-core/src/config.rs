@@ -56,7 +56,7 @@ pub fn singbox_config_chain(
     }
     let mut inbounds = vec![mixed];
 
-    if let Some(lan_port) = s.lan_port {
+    if let Some(lan_port) = s.lan_bind_port() {
         let mut lan = json!({
             "type": "mixed",
             "tag": "lan-in",
@@ -397,27 +397,30 @@ mod tests {
 
     #[test]
     fn default_lan_port_is_2080() {
-        let s = Settings::default();
+        // 默认 lan_port=2080，但 allow_lan 关闭时不应建 LAN 入站（v2rayN 语义）。
+        let mut s = Settings::default();
         assert_eq!(s.lan_port, Some(2080));
-
         let v: Value = serde_json::from_str(&singbox_config(&vless_node(), &s).unwrap()).unwrap();
-        let lan = v["inbounds"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|i| i["tag"] == "lan-in")
-            .expect("sing-box 缺少 lan-in");
+        assert!(
+            !v["inbounds"].as_array().unwrap().iter().any(|i| i["tag"] == "lan-in"),
+            "allow_lan=false 时不应有 lan-in"
+        );
+
+        // 打开允许局域网后：专用 2080 监听 0.0.0.0，主端口仍只在本机。
+        s.allow_lan = true;
+        let v: Value = serde_json::from_str(&singbox_config(&vless_node(), &s).unwrap()).unwrap();
+        let inbounds = v["inbounds"].as_array().unwrap();
+        let lan = inbounds.iter().find(|i| i["tag"] == "lan-in").expect("缺少 lan-in");
         assert_eq!(lan["listen"], "0.0.0.0");
         assert_eq!(lan["listen_port"], 2080);
+        let mixed = inbounds.iter().find(|i| i["tag"] == "mixed-in").expect("缺少 mixed-in");
+        assert_eq!(mixed["listen"], "127.0.0.1");
 
         let x: Value = serde_json::from_str(&xray_config(&vless_node(), &s).unwrap()).unwrap();
-        let lan = x["inbounds"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|i| i["tag"] == "lan-socks")
-            .expect("Xray 缺少 lan-socks");
+        let xin = x["inbounds"].as_array().unwrap();
+        let lan = xin.iter().find(|i| i["tag"] == "lan-socks").expect("Xray 缺少 lan-socks");
         assert_eq!(lan["port"], 2080);
+        assert_eq!(lan["listen"], "0.0.0.0");
 
         let m: Value = serde_yaml::from_str(&mihomo_config(&vless_node(), &s).unwrap()).unwrap();
         let lan = m["listeners"]
@@ -515,7 +518,7 @@ pub fn xray_config_chain(
             }
         }),
     ];
-    if let Some(lan_port) = s.lan_port {
+    if let Some(lan_port) = s.lan_bind_port() {
         inbounds.push(json!({
             "tag": "lan-socks",
             "listen": "0.0.0.0",
@@ -827,7 +830,7 @@ pub fn mihomo_config_chain(
     if let Some(iface) = s.bind_interface.as_deref().filter(|x| !x.is_empty()) {
         root.insert("interface-name".into(), json!(iface));
     }
-    if let Some(lan_port) = s.lan_port {
+    if let Some(lan_port) = s.lan_bind_port() {
         let mut listener = json!({
             "name": "lan-mixed",
             "type": "mixed",

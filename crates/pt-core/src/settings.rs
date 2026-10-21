@@ -354,7 +354,22 @@ fn default_api_port() -> u16 {
 }
 
 impl Settings {
+    /// 主混合端口的监听地址。
+    /// 开了局域网且配置了专用 LAN 口时，主端口仍只监听本机（v2rayN 的 NewPort4LAN 语义）。
     pub fn listen_addr(&self) -> &'static str {
-        if self.allow_lan { "0.0.0.0" } else { "127.0.0.1" }
+        if self.allow_lan && self.lan_port.is_none() {
+            "0.0.0.0"
+        } else {
+            "127.0.0.1"
+        }
+    }
+
+    /// 实际生效的局域网端口：未开启“允许局域网”时不建 LAN 入站。
+    pub fn lan_bind_port(&self) -> Option<u16> {
+        if self.allow_lan {
+            self.lan_port
+        } else {
+            None
+        }
     }
 }

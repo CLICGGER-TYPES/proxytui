@@ -1650,6 +1650,10 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                         app.settings.lan_port.map(|p| p.to_string()).unwrap_or_else(|| "关闭".into()),
                         Style::default().fg(TEXT),
                     ),
+                    Span::styled(
+                        if app.settings.allow_lan { "" } else { "  需开启“允许局域网”" },
+                        Style::default().fg(RED),
+                    ),
                     edit(),
                 ],
             ),
