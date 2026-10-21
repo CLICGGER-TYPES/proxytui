@@ -439,7 +439,12 @@ fn parse_ssr(line: &str) -> Result<Node> {
         port,
     );
     node.cipher = Some(method.to_string());
-    node.password = Some(password.to_string());
+    // SSR 的密码字段是 base64；解不出来就按原文保留，避免吞掉合法字符。
+    let decoded_pw = b64_decode(password)
+        .and_then(|raw| String::from_utf8(raw).ok())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| password.to_string());
+    node.password = Some(decoded_pw);
     node.extra.insert("ssr_protocol".into(), Value::String(protocol.to_string()));
     node.extra.insert("ssr_obfs".into(), Value::String(obfs.to_string()));
 
@@ -447,6 +452,9 @@ fn parse_ssr(line: &str) -> Result<Node> {
         if let Some((k, v)) = pair.split_once('=') {
             if let Some(raw) = b64_decode(v) {
                 if let Ok(s) = String::from_utf8(raw) {
+                    if k == "remarks" && !s.trim().is_empty() {
+                        node.name = s.clone();
+                    }
                     node.extra.insert(format!("ssr_{k}"), Value::String(s));
                 }
             }
