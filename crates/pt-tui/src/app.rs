@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortMode {
+    Manual,
     Name,
     LatencyAsc,
     LatencyDesc,
@@ -23,6 +24,7 @@ pub enum SortMode {
 impl SortMode {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Manual => "原序",
             Self::Name => "名称",
             Self::LatencyAsc => "延迟↑",
             Self::LatencyDesc => "延迟↓",
@@ -32,10 +34,11 @@ impl SortMode {
 
     pub fn next(self) -> Self {
         match self {
+            Self::Manual => Self::Name,
             Self::Name => Self::LatencyAsc,
             Self::LatencyAsc => Self::LatencyDesc,
             Self::LatencyDesc => Self::SpeedDesc,
-            Self::SpeedDesc => Self::Name,
+            Self::SpeedDesc => Self::Manual,
         }
     }
 }
@@ -257,6 +260,10 @@ pub struct App {
     pub pending_quit: bool,
     /// 待确认删除的重复节点（按指纹去重时收集）
     pub pending_dedupe: Vec<Uuid>,
+    /// 多选标记的节点
+    pub marked: HashSet<Uuid>,
+    /// 待确认的批量删除
+    pub pending_batch: Vec<Uuid>,
     /// 输入光标距串尾的字符数（0 = 末尾），用于 ←/→/Home/End
     pub input_from_end: usize,
     pub sub_edit_id: Option<Uuid>,
@@ -409,7 +416,7 @@ impl App {
             pick_cursor: 0,
             pending_move_node: None,
             pending_fastest: false,
-            sort_mode: SortMode::Name,
+            sort_mode: SortMode::Manual,
             help_scroll: 0,
             settings_cursor: 0,
             settings_category: 0,
@@ -419,6 +426,8 @@ impl App {
             pending_rule_delete: None,
             pending_quit: false,
             pending_dedupe: Vec::new(),
+            marked: HashSet::new(),
+            pending_batch: Vec::new(),
             input_from_end: 0,
             sub_edit_id: None,
             sub_edit_cursor: 0,
@@ -489,6 +498,8 @@ impl App {
         };
         app.history_node = history_node;
         app.history_sub = history_sub;
+        // 启动时恢复手工排序（J/K 调整过的顺序）
+        app.apply_saved_order();
         app.rebuild_groups();
         app.restore_group(last_group.as_deref());
         app.rebuild_visible();
@@ -553,6 +564,7 @@ impl App {
 
     pub fn reload(&mut self) -> Result<()> {
         self.nodes = self.store.nodes()?;
+        self.apply_saved_order();
         self.subscriptions = self.store.subscriptions()?;
         self.manual_groups = self.store.groups()?;
         self.rebuild_groups();
@@ -727,6 +739,7 @@ impl App {
                 return if na.info { Ordering::Greater } else { Ordering::Less };
             }
             match mode {
+                SortMode::Manual => Ordering::Equal,
                 SortMode::Name => na.name.cmp(&nb.name),
                 SortMode::LatencyAsc | SortMode::LatencyDesc => {
                     let la = self.latency.get(&na.id).and_then(|x| *x);
@@ -1428,7 +1441,107 @@ impl App {
         }
     }
 
+    fn apply_saved_order(&mut self) {
+        let Ok(Some(text)) = self.store.meta_get("node_order") else {
+            return;
+        };
+        let Ok(ids) = serde_json::from_str::<Vec<String>>(&text) else {
+            return;
+        };
+        let pos: std::collections::HashMap<String, usize> =
+            ids.into_iter().enumerate().map(|(i, s)| (s, i)).collect();
+        self.nodes.sort_by_key(|n| {
+            pos.get(&n.id.to_string())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+    }
+
+    fn save_node_order(&self) {
+        let ids: Vec<String> = self.nodes.iter().map(|n| n.id.to_string()).collect();
+        if let Ok(text) = serde_json::to_string(&ids) {
+            let _ = self.store.meta_set("node_order", &text);
+        }
+    }
+
+    pub fn marked_nodes(&self) -> Vec<Node> {
+        self.nodes
+            .iter()
+            .filter(|n| self.marked.contains(&n.id) && !n.info)
+            .cloned()
+            .collect()
+    }
+
+    /// 空格：标记/取消标记当前节点，并把光标下移一格。
+    pub fn toggle_mark(&mut self) {
+        if let Some(id) = self.selected_node().map(|n| n.id) {
+            if !self.marked.remove(&id) {
+                if let Some(n) = self.nodes.iter().find(|n| n.id == id) {
+                    if !n.info {
+                        self.marked.insert(id);
+                    }
+                }
+            }
+        }
+        self.move_down();
+    }
+
+    /// A：全选/取消全选当前分组可见节点。
+    pub fn mark_all(&mut self) {
+        let visible: Vec<Uuid> = self
+            .visible
+            .iter()
+            .filter_map(|i| self.nodes.get(*i))
+            .filter(|n| !n.info)
+            .map(|n| n.id)
+            .collect();
+        if visible.iter().all(|id| self.marked.contains(id)) && !visible.is_empty() {
+            self.marked.clear();
+            self.set_status("已取消全选");
+        } else {
+            let n = visible.len();
+            self.marked.extend(visible);
+            self.set_status(format!("已选中 {n} 个节点"));
+        }
+    }
+
+    pub fn clear_marks(&mut self) {
+        if !self.marked.is_empty() {
+            self.marked.clear();
+            self.set_status("已取消选择");
+        }
+    }
+
+    /// J/K：在“原序”模式下调整节点顺序并持久化。
+    pub fn move_node(&mut self, delta: isize) {
+        if self.sort_mode != SortMode::Manual {
+            self.set_error("先按 o 切回“原序”再调整顺序");
+            return;
+        }
+        let Some(id) = self.selected_node().map(|n| n.id) else {
+            return;
+        };
+        let Some(idx) = self.nodes.iter().position(|n| n.id == id) else {
+            return;
+        };
+        let target = idx as isize + delta;
+        if target < 0 || target as usize >= self.nodes.len() {
+            return;
+        }
+        self.nodes.swap(idx, target as usize);
+        self.save_node_order();
+        self.rebuild_visible();
+        self.select_node_by_id(Some(id));
+    }
+
     pub fn request_delete(&mut self) {
+        let marked = self.marked_nodes();
+        if !marked.is_empty() {
+            self.pending_batch = marked.into_iter().map(|n| n.id).collect();
+            self.pending_delete = None;
+            self.mode = Mode::Confirm;
+            return;
+        }
         let Some(node) = self.selected_node().cloned() else {
             return;
         };
@@ -1437,6 +1550,26 @@ impl App {
     }
 
     pub fn confirm_delete(&mut self) {
+        if !self.pending_batch.is_empty() {
+            let ids = std::mem::take(&mut self.pending_batch);
+            let n = ids.len();
+            // 删到正在使用的节点时先断开，避免 core 还在为已删除的节点转发
+            if self
+                .active_node
+                .map(|a| ids.contains(&a))
+                .unwrap_or(false)
+            {
+                self.disconnect();
+            }
+            for id in ids {
+                let _ = self.store.delete_node(id);
+                self.marked.remove(&id);
+            }
+            let _ = self.reload();
+            self.mode = Mode::Normal;
+            self.set_status(format!("已删除 {n} 个节点"));
+            return;
+        }
         if !self.pending_dedupe.is_empty() {
             let ids = std::mem::take(&mut self.pending_dedupe);
             let mut removed = 0usize;
@@ -1518,6 +1651,7 @@ impl App {
     pub fn cancel_confirm(&mut self) {
         self.pending_quit = false;
         self.pending_dedupe.clear();
+        self.pending_batch.clear();
         let from_routing = self.pending_rule_delete.is_some();
         self.pending_delete = None;
         self.pending_group_delete = None;
@@ -2963,6 +3097,11 @@ impl App {
     /// 单个节点真实测速（后台执行，不阻塞界面）。
     /// 单节点 tcping：不启内核，直接连 server:port。
     pub fn tcping_selected(&mut self) {
+        let marked = self.marked_nodes();
+        if !marked.is_empty() {
+            self.start_tcping(marked);
+            return;
+        }
         let Some(node) = self.selected_node().cloned() else {
             self.set_error("没有选中节点");
             return;
@@ -2976,6 +3115,11 @@ impl App {
 
     /// 当前分组 tcping：后台并行探测，不启内核，UI 不冻结。
     pub fn tcping_all(&mut self) {
+        let marked = self.marked_nodes();
+        if !marked.is_empty() {
+            self.start_tcping(marked);
+            return;
+        }
         let targets: Vec<Node> = self
             .visible
             .iter()
@@ -3056,6 +3200,11 @@ impl App {
     }
 
     pub fn test_selected(&mut self) {
+        let marked = self.marked_nodes();
+        if !marked.is_empty() {
+            self.start_tests(marked);
+            return;
+        }
         // 光标落在订阅信息条目上时，自动跳到最近的真实节点
         self.ensure_selectable();
         let Some(node) = self.selected_node().cloned() else {
@@ -3070,6 +3219,11 @@ impl App {
 
     /// 对当前分组的所有节点做真实测速。
     pub fn test_all(&mut self) {
+        let marked = self.marked_nodes();
+        if !marked.is_empty() {
+            self.start_tests(marked);
+            return;
+        }
         let nodes: Vec<Node> = self
             .visible
             .iter()

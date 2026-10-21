@@ -398,6 +398,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('d') if groups_focus => app.request_delete_group(),
         KeyCode::Char('u') if groups_focus => app.update_current_subscription(),
         // 节点页按键
+        KeyCode::Char(' ') if !groups_focus => app.toggle_mark(),
+        KeyCode::Char('A') if !groups_focus => app.mark_all(),
+        KeyCode::Char('J') if !groups_focus => app.move_node(1),
+        KeyCode::Char('K') if !groups_focus => app.move_node(-1),
         KeyCode::Char('p') if !groups_focus => app.tcping_selected(),
         KeyCode::Char('P') if !groups_focus => app.tcping_all(),
         KeyCode::Char('D') if !groups_focus => app.dedupe_action(),
@@ -407,7 +411,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('c') if !groups_focus => app.open_connections(),
         KeyCode::Char('Q') if !groups_focus => app.open_share(),
         KeyCode::Esc => {
-            if app.testing {
+            if !app.marked.is_empty() {
+                app.clear_marks();
+            } else if app.testing {
                 app.cancel_tests();
             } else if !app.search.is_empty() {
                 app.search.clear();

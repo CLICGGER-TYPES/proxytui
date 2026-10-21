@@ -390,7 +390,9 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
                 None => ("--".to_string(), Style::default().fg(MUTED)),
             };
 
-            let (marker, marker_style) = if n.info {
+            let (marker, marker_style) = if app.marked.contains(&n.id) {
+                ("✓", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+            } else if n.info {
                 ("ℹ", Style::default().fg(MUTED))
             } else if app.active_node == Some(n.id) {
                 ("●", Style::default().fg(GREEN))
@@ -462,6 +464,14 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
                         } else {
                             format!("{short} ")
                         }
+                    },
+                    Style::default().fg(ACCENT),
+                ),
+                Span::styled(
+                    if app.marked.is_empty() {
+                        String::new()
+                    } else {
+                        format!("✓{} ", app.marked.len())
                     },
                     Style::default().fg(ACCENT),
                 ),
@@ -769,6 +779,9 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                 ("?", "帮助"),
                 ("q", "退出"),
                 ("t/T", "测速"),
+                ("Space", "标记"),
+                ("A", "全选"),
+                ("J/K", "排序"),
                 ("p/P", "tcping"),
                 ("D", "去重"),
                 ("c", "连接"),
@@ -970,7 +983,13 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
     let height = area.height.saturating_sub(2).clamp(8, 12);
     let area = centered(width, height, area);
 
-    let (title, target, note) = if !app.pending_dedupe.is_empty() {
+    let (title, target, note) = if !app.pending_batch.is_empty() {
+        (
+            " 删除节点 ",
+            format!("删除选中的 {} 个节点？", app.pending_batch.len()),
+            "只删除节点，不影响订阅与分组",
+        )
+    } else if !app.pending_dedupe.is_empty() {
         (
             " 去重 ",
             format!("删除 {} 个重复节点？", app.pending_dedupe.len()),
@@ -1035,6 +1054,8 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
                         " 退出    "
                     } else if !app.pending_dedupe.is_empty() {
                         " 去重    "
+                    } else if !app.pending_batch.is_empty() {
+                        " 删除    "
                     } else {
                         " 删除    "
                     },
@@ -2110,6 +2131,9 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         key("Enter", "连接选中节点"),
         key("t / T", "真实测速（选中 / 当前分组，会起内核）"),
         key("p / P", "tcping 快筛（直连 server:port，不起内核）"),
+        key("Space", "标记/取消标记（标记后 t/T/p/P/d 作用于标记集）"),
+        key("A", "全选 / 取消全选当前分组"),
+        key("J / K", "原序模式下下移/上移节点（持久化）"),
         key("D", "按协议/地址/端口/凭据去重"),
         key("S", "下载测速（MB/s）"),
         key("c", "连接列表（d 关闭选中连接）"),
