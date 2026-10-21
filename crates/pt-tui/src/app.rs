@@ -83,6 +83,10 @@ pub enum SettingsField {
     Tun,
     TunStack,
     TunMtu,
+    TunAutoRoute,
+    TunStrictRoute,
+    TunAddrV4,
+    TunAddrV6,
     MixedPort,
     ApiPort,
     AllowLan,
@@ -91,6 +95,8 @@ pub enum SettingsField {
     LogLevel,
     BindInterface,
     Udp,
+    UploadLimit,
+    DownloadLimit,
     LanPort,
     Sniff,
     SniffTypes,
@@ -118,6 +124,7 @@ pub enum SettingsField {
     GeoHours,
     GeoUpdate,
     CoreUpdate,
+    SubConvert,
     EditConfig,
 }
 
@@ -167,6 +174,8 @@ impl SettingsCategory {
                 AuthPass,
                 BindInterface,
                 Udp,
+    UploadLimit,
+    DownloadLimit,
                 LanPort,
                 Sniff,
                 SniffTypes,
@@ -184,9 +193,25 @@ impl SettingsCategory {
                 DnsServeStale,
                 DnsFakeIp,
             ],
-            Self::Tun => &[Tun, TunStack, TunMtu],
+            Self::Tun => &[
+                Tun,
+                TunStack,
+                TunMtu,
+                TunAutoRoute,
+                TunStrictRoute,
+                TunAddrV4,
+                TunAddrV6,
+            ],
             Self::Test => &[TestUrl, Concurrency],
-            Self::Advanced => &[LogLevel, Fragment, GeoHours, GeoUpdate, CoreUpdate, EditConfig],
+            Self::Advanced => &[
+                LogLevel,
+                Fragment,
+                GeoHours,
+                GeoUpdate,
+                CoreUpdate,
+                SubConvert,
+                EditConfig,
+            ],
         }
     }
 }
@@ -1239,7 +1264,8 @@ impl App {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let fetcher = Fetcher::new(Duration::from_secs(self.settings.fetch_timeout_secs))?;
+        let fetcher = Fetcher::new(Duration::from_secs(self.settings.fetch_timeout_secs))?
+            .with_converter(Some(self.settings.sub_convert_url.clone()));
         let parsed = rt
             .block_on(fetcher.fetch_for_subscription(sub))
             .context("拉取订阅失败")?;
@@ -2056,10 +2082,17 @@ impl App {
             GeoHours => "Geo 更新",
             GeoUpdate => "更新 Geo",
             CoreUpdate => "核心更新",
+            SubConvert => "订阅转换",
             EditConfig => "完整配置",
             Tun => "TUN",
             TunStack => "TUN 栈",
             TunMtu => "TUN MTU",
+            TunAutoRoute => "TUN auto_route",
+            TunStrictRoute => "TUN strict_route",
+            TunAddrV4 => "TUN IPv4 地址",
+            TunAddrV6 => "TUN IPv6 地址",
+            UploadLimit => "上传限速",
+            DownloadLimit => "下载限速",
             RouteMode => "路由模式",
             CnDirect => "绕过大陆",
             BlockAds => "广告拦截",
@@ -2136,6 +2169,18 @@ impl App {
             .get(self.settings_cursor)
             .copied()
             .unwrap_or(SettingsField::Core)
+    }
+
+    /// UDP 测试：经当前连接的本地 SOCKS5 端口做 UDP ASSOCIATE + DNS 查询。
+    pub fn udp_test_current(&mut self) {
+        if !self.running {
+            self.set_error("先连接节点再做 UDP 测试");
+            return;
+        }
+        match pt_app::tester::udp_test(self.settings.mixed_port, Duration::from_secs(4)) {
+            Ok(ms) => self.set_status(format!("UDP 可用: {ms} ms（经当前节点查 1.1.1.1:53）")),
+            Err(e) => self.set_error(format!("UDP 不可用: {e:#}")),
+        }
     }
 
     /// 通过 OSC52 把分享链接写进终端剪贴板（支持该转义的终端/SSH 客户端）。
@@ -2261,6 +2306,19 @@ impl App {
             SettingsField::Tun => self.toggle_tun(),
             SettingsField::TunStack => self.cycle_tun_stack(),
             SettingsField::TunMtu => self.begin_setting_input(SettingsField::TunMtu),
+            SettingsField::TunAutoRoute => {
+                self.settings.tun.auto_route = !self.settings.tun.auto_route;
+                self.save_settings();
+            }
+            SettingsField::TunStrictRoute => {
+                self.settings.tun.strict_route = !self.settings.tun.strict_route;
+                self.save_settings();
+            }
+            SettingsField::TunAddrV4 => self.begin_setting_input(SettingsField::TunAddrV4),
+            SettingsField::TunAddrV6 => self.begin_setting_input(SettingsField::TunAddrV6),
+            SettingsField::UploadLimit => self.begin_setting_input(SettingsField::UploadLimit),
+            SettingsField::DownloadLimit => self.begin_setting_input(SettingsField::DownloadLimit),
+            SettingsField::SubConvert => self.begin_setting_input(SettingsField::SubConvert),
             SettingsField::AllowLan => self.toggle_allow_lan(),
             SettingsField::AuthUser => self.begin_setting_input(SettingsField::AuthUser),
             SettingsField::AuthPass => self.begin_setting_input(SettingsField::AuthPass),
@@ -2334,6 +2392,19 @@ impl App {
             SettingsField::Tun => self.toggle_tun(),
             SettingsField::TunStack => self.cycle_tun_stack(),
             SettingsField::TunMtu => self.begin_setting_input(SettingsField::TunMtu),
+            SettingsField::TunAutoRoute => {
+                self.settings.tun.auto_route = !self.settings.tun.auto_route;
+                self.save_settings();
+            }
+            SettingsField::TunStrictRoute => {
+                self.settings.tun.strict_route = !self.settings.tun.strict_route;
+                self.save_settings();
+            }
+            SettingsField::TunAddrV4 => self.begin_setting_input(SettingsField::TunAddrV4),
+            SettingsField::TunAddrV6 => self.begin_setting_input(SettingsField::TunAddrV6),
+            SettingsField::UploadLimit => self.begin_setting_input(SettingsField::UploadLimit),
+            SettingsField::DownloadLimit => self.begin_setting_input(SettingsField::DownloadLimit),
+            SettingsField::SubConvert => self.begin_setting_input(SettingsField::SubConvert),
             SettingsField::AllowLan => self.toggle_allow_lan(),
             SettingsField::AuthUser | SettingsField::AuthPass | SettingsField::BindInterface => {}
             SettingsField::LogLevel => self.cycle_log_level(),
@@ -2421,6 +2492,11 @@ impl App {
             SettingsField::DnsDirect => self.settings.dns.direct.clone(),
             SettingsField::DnsRemote => self.settings.dns.remote.clone(),
             SettingsField::DnsBootstrap => self.settings.dns.bootstrap.clone(),
+            SettingsField::TunAddrV4 => self.settings.tun.address_v4.clone(),
+            SettingsField::TunAddrV6 => self.settings.tun.address_v6.clone(),
+            SettingsField::UploadLimit => self.settings.up_kbps.to_string(),
+            SettingsField::DownloadLimit => self.settings.down_kbps.to_string(),
+            SettingsField::SubConvert => self.settings.sub_convert_url.clone(),
             SettingsField::GeoHours => self.settings.geo_update_hours.to_string(),
             SettingsField::LanPort => self
                 .settings
@@ -2533,6 +2609,46 @@ impl App {
                         _ => self.set_error("局域网端口必须是 1-65535"),
                     }
                 }
+            }
+            SettingsField::TunAddrV4 => match text.parse::<std::net::Ipv4Addr>() {
+                Ok(_) if text.contains('/') => {
+                    self.settings.tun.address_v4 = text.to_string();
+                    self.save_settings();
+                    self.set_status("TUN IPv4 地址已更新");
+                }
+                _ => self.set_error("格式应为 172.19.0.1/30"),
+            },
+            SettingsField::TunAddrV6 => {
+                if text.contains('/') {
+                    self.settings.tun.address_v6 = text.to_string();
+                    self.save_settings();
+                    self.set_status("TUN IPv6 地址已更新");
+                } else {
+                    self.set_error("格式应为 fdfe:dcba:9876::1/126");
+                }
+            }
+            SettingsField::UploadLimit | SettingsField::DownloadLimit => {
+                match text.parse::<u32>() {
+                    Ok(v) => {
+                        if matches!(field, SettingsField::UploadLimit) {
+                            self.settings.up_kbps = v;
+                        } else {
+                            self.settings.down_kbps = v;
+                        }
+                        self.save_settings();
+                        self.set_status(format!("限速已设为 {v} KB/s（仅 mihomo 生效）"));
+                    }
+                    _ => self.set_error("限速必须是数字（KB/s，0=不限）"),
+                }
+            }
+            SettingsField::SubConvert => {
+                self.settings.sub_convert_url = text.to_string();
+                self.save_settings();
+                self.set_status(if text.is_empty() {
+                    "已关闭订阅转换"
+                } else {
+                    "订阅转换地址已保存"
+                });
             }
             SettingsField::SniffTypes => {
                 let types: Vec<String> = text
@@ -4021,8 +4137,18 @@ impl App {
             let tx = self.auto_tx.clone();
             let data_dir = self.data_dir.clone();
             let timeout = Duration::from_secs(self.settings.fetch_timeout_secs);
+            let convert = if self.settings.sub_convert_url.trim().is_empty() {
+                None
+            } else {
+                Some(self.settings.sub_convert_url.clone())
+            };
             std::thread::spawn(move || {
-                let result = update_subscription_worker(&data_dir, &sub, timeout);
+                let result = update_subscription_worker(
+                    &data_dir,
+                    &sub,
+                    timeout,
+                    convert.clone(),
+                );
                 let _ = tx.send(AutoEvent {
                     sub_id: sub.id,
                     result,
@@ -4182,6 +4308,7 @@ fn update_subscription_worker(
     data_dir: &PathBuf,
     sub: &Subscription,
     timeout: Duration,
+    convert_url: Option<String>,
 ) -> std::result::Result<pt_app::MergeStats, String> {
     let mut store =
         Store::open(data_dir.join("proxytui.db")).map_err(|e| format!("打开数据库失败: {e}"))?;
@@ -4189,7 +4316,9 @@ fn update_subscription_worker(
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let fetcher = Fetcher::new(timeout).map_err(|e| e.to_string())?;
+    let fetcher = Fetcher::new(timeout)
+        .map_err(|e| e.to_string())?
+        .with_converter(convert_url.clone());
     let parsed = rt
         .block_on(fetcher.fetch_for_subscription(sub))
         .map_err(|e| e.to_string())?;

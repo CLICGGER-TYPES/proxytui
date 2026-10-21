@@ -19,7 +19,9 @@
   - 路由页 `n` 打开内置预设：私网直连 / 本机域名 / 私有域名 / 大陆直连 / 广告拦截 / 苹果 / 微软 / Google / 电报 / OpenAI，`Enter` 一键添加
   - 自定义规则优先于“绕过大陆”，可覆盖国内域名/IP；重复引用同一 geosite 时自动去重 rule-set 标签
   - 规则编辑用 `$EDITOR` 打开单条 JSON
-- DNS：直连 / 远程 DoH / Bootstrap / 阻止 AAAA / 并行查询 / 乐观缓存 / Fake-IP（TUN+绕过大陆）
+- DNS：直连 / 远程 DoH / Bootstrap / 阻止 AAAA / 并行查询 / 乐观缓存 / Fake-IP（TUN+绕过大陆）；支持多套 DNS 方案
+- TUN：开关 / 栈 / MTU / auto_route / strict_route / IPv4·IPv6 地址全部可在 UI 修改
+- 限速：上传/下载（KB/s，仅 mihomo 生效）；订阅转换：可选 subconverter 地址
 - mihomo：sniffer 流量探测
 - Geo / 规则集更新（对齐 v2rayN 的“更新 Geo 文件”）：
   - `geoip.dat` / `geosite.dat` 与当前配置引用到的 `.srs` 规则集一次性刷新
@@ -117,6 +119,8 @@ proxytui doctor          # 环境自检
 | `J` / `K` | 原序模式下下移 / 上移节点（顺序持久化） |
 | `p` / `P` | tcping 快筛（选中 / 当前分组，不起内核） |
 | `D` | 按指纹去重（同协议/地址/端口/凭据） |
+| `u` | UDP 测试（经当前连接查 1.1.1.1:53） |
+| `X` | 清理本次测速失败的节点 |
 | `i` | 导入链接或订阅 |
 | `/` | 搜索 |
 | `t` / `T` | 测速选中 / 当前分组（节点页，Esc 取消） |

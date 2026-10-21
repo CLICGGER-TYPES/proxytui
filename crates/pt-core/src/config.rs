@@ -821,6 +821,13 @@ pub fn mihomo_config_chain(
     );
     root.insert("log-level".into(), json!(if s.log_level == "warn" { "warning" } else { &s.log_level }));
     root.insert("ipv6".into(), json!(true));
+    // 限速只有 mihomo 有全局开关；sing-box / Xray 没有等价项。
+    if s.up_kbps > 0 {
+        root.insert("up".into(), json!(s.up_kbps));
+    }
+    if s.down_kbps > 0 {
+        root.insert("down".into(), json!(s.down_kbps));
+    }
     if let (Some(user), Some(pass)) = (
         s.auth_user.as_deref().filter(|x| !x.is_empty()),
         s.auth_pass.as_deref().filter(|x| !x.is_empty()),

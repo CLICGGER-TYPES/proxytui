@@ -282,6 +282,15 @@ pub struct Settings {
     pub ruleset_dir: String,
     #[serde(default = "default_true")]
     pub udp: bool,
+    /// 上传限速 KB/s（仅 mihomo 生效，0=不限）
+    #[serde(default)]
+    pub up_kbps: u32,
+    /// 下载限速 KB/s（仅 mihomo 生效，0=不限）
+    #[serde(default)]
+    pub down_kbps: u32,
+    /// 订阅转换服务地址（可选，留空表示不转换）
+    #[serde(default)]
+    pub sub_convert_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_user: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -339,6 +348,9 @@ impl Default for Settings {
             chain_next: None,
             ruleset_dir: String::new(),
             udp: true,
+            up_kbps: 0,
+            down_kbps: 0,
+            sub_convert_url: String::new(),
             auth_user: None,
             auth_pass: None,
             bind_interface: None,

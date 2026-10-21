@@ -804,6 +804,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                 ("Space", "标记"),
                 ("A", "全选"),
                 ("J/K", "排序"),
+                ("u", "UDP"),
                 ("p/P", "tcping"),
                 ("D", "去重"),
                 ("c", "连接"),
@@ -2021,6 +2022,56 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                     adj(),
                 ],
             ),
+            TunAutoRoute => (
+                "TUN auto_route".into(),
+                vec![onoff(app.settings.tun.auto_route), adj()],
+            ),
+            TunStrictRoute => (
+                "TUN strict_route".into(),
+                vec![onoff(app.settings.tun.strict_route), adj()],
+            ),
+            TunAddrV4 => (
+                "TUN IPv4 地址".into(),
+                vec![
+                    Span::styled(app.settings.tun.address_v4.clone(), Style::default().fg(TEXT)),
+                    edit(),
+                ],
+            ),
+            TunAddrV6 => (
+                "TUN IPv6 地址".into(),
+                vec![
+                    Span::styled(app.settings.tun.address_v6.clone(), Style::default().fg(TEXT)),
+                    edit(),
+                ],
+            ),
+            UploadLimit => (
+                "上传限速".into(),
+                vec![
+                    Span::styled(format!("{} KB/s", app.settings.up_kbps), Style::default().fg(TEXT)),
+                    Span::styled("  仅 mihomo，0=不限", Style::default().fg(BORDER)),
+                ],
+            ),
+            DownloadLimit => (
+                "下载限速".into(),
+                vec![
+                    Span::styled(format!("{} KB/s", app.settings.down_kbps), Style::default().fg(TEXT)),
+                    Span::styled("  仅 mihomo，0=不限", Style::default().fg(BORDER)),
+                ],
+            ),
+            SubConvert => (
+                "订阅转换".into(),
+                vec![
+                    Span::styled(
+                        if app.settings.sub_convert_url.is_empty() {
+                            "未启用".to_string()
+                        } else {
+                            app.settings.sub_convert_url.clone()
+                        },
+                        Style::default().fg(TEXT),
+                    ),
+                    edit(),
+                ],
+            ),
             TunMtu => (
                 "TUN MTU".into(),
                 vec![
@@ -2249,6 +2300,7 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         key("Enter", "连接选中节点"),
         key("t / T", "真实测速（选中 / 当前分组，会起内核）"),
         key("p / P", "tcping 快筛（直连 server:port，不起内核）"),
+        key("u", "UDP 测试（经当前连接查 1.1.1.1:53）"),
         key("Space", "标记/取消标记（标记后 t/T/p/P/d 作用于标记集）"),
         key("A", "全选 / 取消全选当前分组"),
         key("J / K", "原序模式下下移/上移节点（持久化）"),

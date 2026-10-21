@@ -445,6 +445,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('A') if !groups_focus => app.mark_all(),
         KeyCode::Char('J') if !groups_focus => app.move_node(1),
         KeyCode::Char('K') if !groups_focus => app.move_node(-1),
+        KeyCode::Char('u') if !groups_focus => app.udp_test_current(),
         KeyCode::Char('p') if !groups_focus => app.tcping_selected(),
         KeyCode::Char('P') if !groups_focus => app.tcping_all(),
         KeyCode::Char('D') if !groups_focus => app.dedupe_action(),
@@ -481,7 +482,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('t') | KeyCode::Char('T') | KeyCode::Char('p') | KeyCode::Char('P')
         | KeyCode::Char('D') | KeyCode::Char('e') | KeyCode::Char('m')
-        | KeyCode::Char('x') | KeyCode::Char('o') | KeyCode::Char('/') => {
+        | KeyCode::Char('x') | KeyCode::Char('o') | KeyCode::Char('/') | KeyCode::Char('u') => {
             app.set_error("先按 Tab 切到节点页再操作节点");
         }
         _ => {}

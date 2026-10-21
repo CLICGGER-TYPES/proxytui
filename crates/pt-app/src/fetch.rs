@@ -6,6 +6,8 @@ use std::time::Duration;
 
 pub struct Fetcher {
     client: reqwest::Client,
+    /// 订阅转换服务地址；设置后所有订阅请求会先过转换器
+    convert_base: Option<String>,
 }
 
 impl Fetcher {
@@ -15,7 +17,10 @@ impl Fetcher {
             .user_agent("proxytui/0.1")
             .build()
             .context("创建 HTTP 客户端失败")?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            convert_base: None,
+        })
     }
 
     /// 拉订阅并保留 `subscription-userinfo` 头（流量/到期）。
@@ -25,7 +30,16 @@ impl Fetcher {
         ua: Option<&str>,
         headers: &std::collections::BTreeMap<String, String>,
     ) -> Result<(String, pt_core::sub::SubTraffic)> {
-        let (text, info) = self.fetch_full(url, ua, headers).await?;
+        let target = match self.convert_base.as_deref().filter(|b| !b.is_empty()) {
+            Some(base) => {
+                let sep = if base.contains('?') { '&' } else { '?' };
+                let encoded: String =
+                    url::form_urlencoded::byte_serialize(url.as_bytes()).collect();
+                format!("{base}{sep}url={encoded}")
+            }
+            None => url.to_string(),
+        };
+        let (text, info) = self.fetch_full(&target, ua, headers).await?;
         Ok((
             text,
             pt_core::sub::SubTraffic {
@@ -61,6 +75,12 @@ impl Fetcher {
         let info = parse_traffic_headers(resp.headers());
         let text = resp.text().await.context("读取订阅内容失败")?;
         Ok((text, info))
+    }
+
+    /// 设置订阅转换服务（v2rayN 的 subconverter 用法）。
+    pub fn with_converter(mut self, base: Option<String>) -> Self {
+        self.convert_base = base.filter(|s| !s.trim().is_empty());
+        self
     }
 
     pub async fn fetch(

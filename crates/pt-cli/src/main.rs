@@ -178,7 +178,12 @@ fn import(source: &str, name: Option<&str>) -> Result<()> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let fetcher = Fetcher::new(Duration::from_secs(20))?;
+        let convert = store
+            .settings()
+            .ok()
+            .map(|s| s.sub_convert_url)
+            .filter(|s| !s.trim().is_empty());
+        let fetcher = Fetcher::new(Duration::from_secs(20))?.with_converter(convert);
         let (text, traffic) = rt.block_on(fetcher.fetch_with_traffic(
             source,
             None,
@@ -263,7 +268,8 @@ fn update(url: Option<&str>) -> Result<()> {
         .build()?;
     let fetcher = Fetcher::new(std::time::Duration::from_secs(
         settings.fetch_timeout_secs,
-    ))?;
+    ))?
+    .with_converter(Some(settings.sub_convert_url.clone()));
     for sub in subs {
         let parsed = rt.block_on(fetcher.fetch_for_subscription(&sub))?;
         let mut updated = sub.clone();

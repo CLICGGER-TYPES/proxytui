@@ -18,6 +18,82 @@ pub fn tcping(node: &Node, timeout: Duration) -> Option<u32> {
     Some(start.elapsed().as_millis().min(u32::MAX as u128) as u32)
 }
 
+/// 通过本地 SOCKS5 端口做 UDP ASSOCIATE，向 1.1.1.1:53 发 DNS 查询，返回 RTT。
+/// 用于判断当前节点是否真的支持 UDP 转发。
+pub fn udp_test(proxy_port: u16, timeout: Duration) -> Result<u32> {
+    use std::net::SocketAddr;
+    use std::time::Instant;
+
+    let mut ctrl = TcpStream::connect_timeout(
+        &SocketAddr::from((Ipv4Addr::LOCALHOST, proxy_port)),
+        timeout,
+    )
+    .context("连接本地代理失败")?;
+    ctrl.set_read_timeout(Some(timeout))?;
+    ctrl.set_write_timeout(Some(timeout))?;
+
+    // SOCKS5 无认证
+    ctrl.write_all(&[0x05, 0x01, 0x00])?;
+    let mut greet = [0u8; 2];
+    ctrl.read_exact(&mut greet)?;
+    if greet != [0x05, 0x00] {
+        bail!("SOCKS5 协商失败");
+    }
+    // UDP ASSOCIATE
+    ctrl.write_all(&[0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0])?;
+    let mut reply = [0u8; 4];
+    ctrl.read_exact(&mut reply)?;
+    if reply[1] != 0x00 {
+        bail!("UDP ASSOCIATE 被拒绝 (0x{:02x})", reply[1]);
+    }
+    let relay: SocketAddr = match reply[3] {
+        0x01 => {
+            let mut a = [0u8; 4];
+            ctrl.read_exact(&mut a)?;
+            let mut p = [0u8; 2];
+            ctrl.read_exact(&mut p)?;
+            SocketAddr::from((a, u16::from_be_bytes(p)))
+        }
+        0x04 => {
+            let mut a = [0u8; 16];
+            ctrl.read_exact(&mut a)?;
+            let mut p = [0u8; 2];
+            ctrl.read_exact(&mut p)?;
+            SocketAddr::from((a, u16::from_be_bytes(p)))
+        }
+        _ => bail!("不支持的 SOCKS5 地址类型"),
+    };
+    let relay = if relay.ip().is_unspecified() {
+        SocketAddr::from((Ipv4Addr::LOCALHOST, relay.port()))
+    } else {
+        relay
+    };
+
+    // 最小 DNS 查询：example.com A
+    let mut dns = vec![
+        0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    for label in ["example", "com"] {
+        dns.push(label.len() as u8);
+        dns.extend_from_slice(label.as_bytes());
+    }
+    dns.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0x01]);
+
+    let mut pkt = vec![0x00, 0x00, 0x00, 0x01, 1, 1, 1, 1, 0x00, 0x35];
+    pkt.extend_from_slice(&dns);
+
+    let sock = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    sock.set_read_timeout(Some(timeout))?;
+    let start = Instant::now();
+    sock.send_to(&pkt, relay).context("发送 UDP 失败")?;
+    let mut buf = [0u8; 2048];
+    let (n, _) = sock.recv_from(&mut buf).context("等待 UDP 响应超时")?;
+    if n < 12 + 10 {
+        bail!("UDP 响应过短");
+    }
+    Ok(start.elapsed().as_millis().min(u32::MAX as u128) as u32)
+}
+
 pub fn free_port() -> Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     Ok(listener.local_addr()?.port())
