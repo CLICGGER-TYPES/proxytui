@@ -2,12 +2,21 @@ use anyhow::{Context, Result, bail};
 use pt_core::Node;
 use pt_core::settings::{CoreKind, Settings};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 use url::Url;
 use uuid::Uuid;
 
 use crate::supervisor::{CoreSpec, Supervisor};
+
+/// 直接 TCP 连接节点 server:port，不启动任何内核；用于快速筛掉死节点。
+pub fn tcping(node: &Node, timeout: Duration) -> Option<u32> {
+    let addr = format!("{}:{}", node.server, node.port);
+    let sock = addr.to_socket_addrs().ok()?.next()?;
+    let start = Instant::now();
+    TcpStream::connect_timeout(&sock, timeout).ok()?;
+    Some(start.elapsed().as_millis().min(u32::MAX as u128) as u32)
+}
 
 pub fn free_port() -> Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;

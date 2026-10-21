@@ -229,6 +229,8 @@ pub struct App {
     pub routing_cursor: usize,
     pub pending_rule_delete: Option<usize>,
     pub pending_quit: bool,
+    /// 待确认删除的重复节点（按指纹去重时收集）
+    pub pending_dedupe: Vec<Uuid>,
     /// 输入光标距串尾的字符数（0 = 末尾），用于 ←/→/Home/End
     pub input_from_end: usize,
     pub sub_edit_id: Option<Uuid>,
@@ -384,6 +386,7 @@ impl App {
             routing_cursor: 0,
             pending_rule_delete: None,
             pending_quit: false,
+            pending_dedupe: Vec::new(),
             input_from_end: 0,
             sub_edit_id: None,
             sub_edit_cursor: 0,
@@ -1369,6 +1372,19 @@ impl App {
     }
 
     pub fn confirm_delete(&mut self) {
+        if !self.pending_dedupe.is_empty() {
+            let ids = std::mem::take(&mut self.pending_dedupe);
+            let mut removed = 0usize;
+            for id in ids {
+                if self.store.delete_node(id).is_ok() {
+                    removed += 1;
+                }
+            }
+            let _ = self.reload();
+            self.mode = Mode::Normal;
+            self.set_status(format!("已删除 {removed} 个重复节点"));
+            return;
+        }
         if self.pending_quit {
             self.pending_quit = false;
             self.mode = Mode::Normal;
@@ -1436,6 +1452,7 @@ impl App {
 
     pub fn cancel_confirm(&mut self) {
         self.pending_quit = false;
+        self.pending_dedupe.clear();
         let from_routing = self.pending_rule_delete.is_some();
         self.pending_delete = None;
         self.pending_group_delete = None;
@@ -2868,6 +2885,99 @@ impl App {
     }
 
     /// 单个节点真实测速（后台执行，不阻塞界面）。
+    /// 单节点 tcping：不启内核，直接连 server:port。
+    pub fn tcping_selected(&mut self) {
+        let Some(node) = self.selected_node().cloned() else {
+            self.set_error("没有选中节点");
+            return;
+        };
+        if node.info {
+            self.set_error("这是订阅信息条目，不能测速");
+            return;
+        }
+        let timeout = Duration::from_millis(1500);
+        match pt_app::tester::tcping(&node, timeout) {
+            Some(ms) => {
+                self.latency.insert(node.id, Some(ms));
+                self.set_status(format!("tcping {}: {} ms", node.name, ms));
+            }
+            None => {
+                self.latency.insert(node.id, None);
+                self.set_error(format!("tcping {}: 端口不可达", node.name));
+            }
+        }
+    }
+
+    /// 当前分组 tcping：并行探测，不启内核，适合先筛掉死节点。
+    pub fn tcping_all(&mut self) {
+        let targets: Vec<Node> = self
+            .visible
+            .iter()
+            .filter_map(|i| self.nodes.get(*i))
+            .filter(|n| !n.info)
+            .cloned()
+            .collect();
+        if targets.is_empty() {
+            self.set_error("没有可测速的节点");
+            return;
+        }
+        let timeout = Duration::from_millis(1200);
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(16);
+        let mut results: Vec<(Uuid, Option<u32>)> = Vec::with_capacity(targets.len());
+        for chunk in targets.chunks(threads.max(1)) {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|n| scope.spawn(move || (n.id, pt_app::tester::tcping(n, timeout))))
+                    .collect();
+                for h in handles {
+                    if let Ok(r) = h.join() {
+                        results.push(r);
+                    }
+                }
+            });
+        }
+        let mut ok = 0usize;
+        for (id, r) in results {
+            if r.is_some() {
+                ok += 1;
+            }
+            self.latency.insert(id, r);
+        }
+        let total = targets.len();
+        self.set_status(format!(
+            "tcping 完成: {ok}/{total} 可达（{} 并发）",
+            threads
+        ));
+    }
+
+    /// 按指纹去重（同协议/地址/端口/凭据视为同一节点），保留先出现的一条。
+    pub fn dedupe_action(&mut self) {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut dup: Vec<Uuid> = Vec::new();
+        for n in &self.nodes {
+            if n.info {
+                continue;
+            }
+            if !seen.insert(n.fingerprint()) {
+                dup.push(n.id);
+            }
+        }
+        if dup.is_empty() {
+            self.set_status("没有重复节点");
+            return;
+        }
+        self.pending_dedupe = dup;
+        self.pending_quit = false;
+        self.pending_delete = None;
+        self.pending_group_delete = None;
+        self.pending_rule_delete = None;
+        self.mode = Mode::Confirm;
+    }
+
     pub fn test_selected(&mut self) {
         // 光标落在订阅信息条目上时，自动跳到最近的真实节点
         self.ensure_selectable();

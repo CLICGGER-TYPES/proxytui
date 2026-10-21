@@ -403,6 +403,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('d') if groups_focus => app.request_delete_group(),
         KeyCode::Char('u') if groups_focus => app.update_current_subscription(),
         // 节点页按键
+        KeyCode::Char('p') if !groups_focus => app.tcping_selected(),
+        KeyCode::Char('P') if !groups_focus => app.tcping_all(),
+        KeyCode::Char('D') if !groups_focus => app.dedupe_action(),
         KeyCode::Char('t') if !groups_focus => app.test_selected(),
         KeyCode::Char('T') if !groups_focus => app.test_all(),
         KeyCode::Char('S') if !groups_focus => app.speed_test_selected(),
@@ -431,7 +434,8 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('n') | KeyCode::Char('r') | KeyCode::Char('u') => {
             app.set_error("先按 Tab 切到分组页再操作分组");
         }
-        KeyCode::Char('t') | KeyCode::Char('T') | KeyCode::Char('e') | KeyCode::Char('m')
+        KeyCode::Char('t') | KeyCode::Char('T') | KeyCode::Char('p') | KeyCode::Char('P')
+        | KeyCode::Char('D') | KeyCode::Char('e') | KeyCode::Char('m')
         | KeyCode::Char('x') | KeyCode::Char('o') | KeyCode::Char('/') => {
             app.set_error("先按 Tab 切到节点页再操作节点");
         }
