@@ -1,6 +1,40 @@
 use crate::app::{App, GroupOp, InputKind, Mode};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+/// 粘贴：多行链接一次性导入，单行填进输入框。
+pub fn handle_paste(app: &mut App, text: &str) {
+    let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = cleaned
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+    match app.mode {
+        Mode::Input => {
+            if lines.len() == 1 {
+                app.input.push_str(lines[0]);
+                app.input_from_end = 0;
+                if app.input_kind == InputKind::Search {
+                    app.search = app.input.clone();
+                    app.rebuild_visible();
+                }
+            } else if app.input_kind == InputKind::Import {
+                app.mode = Mode::Normal;
+                app.import_many(&lines);
+            } else {
+                app.input.push_str(&lines.join(" "));
+                app.input_from_end = 0;
+            }
+        }
+        // 主页直接粘贴链接列表：等同批量导入
+        Mode::Normal if lines.iter().any(|l| l.contains("://")) => app.import_many(&lines),
+        _ => {}
+    }
+}
+
 pub fn handle_key(app: &mut App, key: KeyEvent) {
     // Ctrl+C 在任何页面都退出，交给退出清理逻辑处理
     if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
@@ -71,8 +105,13 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     }
                 }
             }
+            KeyCode::Left => app.input_move(-1),
+            KeyCode::Right => app.input_move(1),
+            KeyCode::Home => app.input_home(),
+            KeyCode::End => app.input_end(),
+            KeyCode::Delete => app.input_delete(),
             KeyCode::Backspace => {
-                app.input.pop();
+                app.input_backspace();
                 if app.input_kind == InputKind::Search {
                     app.search = app.input.clone();
                     app.rebuild_visible();
@@ -81,6 +120,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Char(c) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL) && c == 'u' {
                     app.input.clear();
+                    app.input_from_end = 0;
                     if app.input_kind == InputKind::Search {
                         app.search.clear();
                         app.rebuild_visible();
@@ -89,11 +129,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     app.mode = Mode::Normal;
                     app.input.clear();
                 } else {
-                    app.input.push(c);
-                    if app.input_kind == InputKind::Search {
-                        app.search = app.input.clone();
-                        app.rebuild_visible();
-                    }
+                    app.input_insert(c);
                 }
             }
             _ => {}
@@ -221,7 +257,23 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
 
     if app.mode == Mode::Settings {
         match key.code {
-            KeyCode::Esc | KeyCode::Char(',') => app.mode = Mode::Normal,
+            KeyCode::Esc => {
+                // 分层返回：字段 -> 分类 -> 关闭设置
+                if app.settings_category_focus {
+                    app.mode = Mode::Normal;
+                } else {
+                    app.settings_category_focus = true;
+                }
+            }
+            KeyCode::Char(',') => app.mode = Mode::Normal,
+            KeyCode::Char(c @ '1'..='7') => {
+                let idx = (c as u8 - b'1') as usize;
+                if idx < crate::app::SettingsCategory::ALL.len() {
+                    app.settings_category = idx;
+                    app.settings_cursor = 0;
+                    app.settings_category_focus = false;
+                }
+            }
             KeyCode::Tab => app.settings_toggle_focus(),
             KeyCode::Char('j') | KeyCode::Down => app.settings_down(),
             KeyCode::Char('k') | KeyCode::Up => app.settings_up(),
@@ -271,7 +323,14 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     let groups_focus = app.focus == crate::app::Focus::Groups;
 
     match key.code {
-        KeyCode::Char('q') => app.should_quit = true,
+        KeyCode::Char('q') => {
+            if app.running {
+                app.pending_quit = true;
+                app.mode = Mode::Confirm;
+            } else {
+                app.should_quit = true;
+            }
+        }
         KeyCode::Char('?') => {
             app.help_scroll = 0;
             app.mode = Mode::Help;

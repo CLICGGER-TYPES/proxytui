@@ -205,6 +205,7 @@ pub struct App {
     pub supervisor: Option<Supervisor>,
     pub settings: Settings,
     pub data_dir: PathBuf,
+    pub cache_dir: PathBuf,
 
     pub nodes: Vec<Node>,
     pub visible: Vec<usize>,
@@ -227,6 +228,9 @@ pub struct App {
     pub settings_field: Option<SettingsField>,
     pub routing_cursor: usize,
     pub pending_rule_delete: Option<usize>,
+    pub pending_quit: bool,
+    /// 输入光标距串尾的字符数（0 = 末尾），用于 ←/→/Home/End
+    pub input_from_end: usize,
     pub sub_edit_id: Option<Uuid>,
     pub sub_edit_cursor: usize,
     pub sub_field: usize,
@@ -291,9 +295,14 @@ pub struct App {
 
 impl App {
     pub fn new() -> Result<Self> {
-        let data_dir = dirs::data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("proxytui");
+        // PROXYTUI_DATA_DIR 同时隔离数据与运行目录，避免多实例互抢 config/端口。
+        let data_dir = std::env::var_os("PROXYTUI_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                dirs::data_dir()
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join("proxytui")
+            });
         let store = Store::open(data_dir.join("proxytui.db"))?;
         let history_node = store.traffic_node_totals().unwrap_or_default();
         let history_sub = store.traffic_sub_totals().unwrap_or_default();
@@ -301,9 +310,13 @@ impl App {
         let nodes = store.nodes()?;
         let subscriptions = store.subscriptions()?;
 
-        let cache_dir = dirs::cache_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("proxytui");
+        let cache_dir = if std::env::var_os("PROXYTUI_DATA_DIR").is_some() {
+            data_dir.join("cache")
+        } else {
+            dirs::cache_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("proxytui")
+        };
         let ruleset_dir = cache_dir.join("rulesets");
         let geo_dir = cache_dir.join("geo");
         settings.ruleset_dir = ruleset_dir.to_string_lossy().to_string();
@@ -342,6 +355,7 @@ impl App {
             supervisor: None,
             settings,
             data_dir,
+            cache_dir: cache_dir.clone(),
             visible: (0..nodes.len()).collect(),
             nodes,
             selected: 0,
@@ -362,6 +376,8 @@ impl App {
             settings_field: None,
             routing_cursor: 0,
             pending_rule_delete: None,
+            pending_quit: false,
+            input_from_end: 0,
             sub_edit_id: None,
             sub_edit_cursor: 0,
             sub_field: 0,
@@ -459,9 +475,7 @@ impl App {
     }
 
     fn init_supervisor(&mut self) {
-        let run_dir = dirs::cache_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("proxytui/run");
+        let run_dir = self.cache_dir.join("run");
         match CoreSpec::detect(self.settings.core) {
             Ok(spec) => {
                 self.core_version = short_version(&spec.version().unwrap_or_default());
@@ -931,6 +945,105 @@ impl App {
         }
     }
 
+    /// 粘贴多行导入：链接批量入库，订阅逐条拉取，最后给一条汇总状态。
+    /// 光标所在的字节位置（input_from_end 为距串尾字符数）。
+    pub fn input_index(&self) -> usize {
+        let mut idx = self.input.len();
+        for _ in 0..self.input_from_end {
+            match self.input[..idx].char_indices().next_back() {
+                Some((i, _)) => idx = i,
+                None => break,
+            }
+        }
+        idx
+    }
+
+    pub fn input_insert(&mut self, c: char) {
+        let idx = self.input_index();
+        self.input.insert(idx, c);
+        if self.input_kind == InputKind::Search {
+            self.search = self.input.clone();
+            self.rebuild_visible();
+        }
+    }
+
+    pub fn input_backspace(&mut self) {
+        let idx = self.input_index();
+        if let Some((prev, _)) = self.input[..idx].char_indices().next_back() {
+            self.input.replace_range(prev..idx, "");
+            if self.input_kind == InputKind::Search {
+                self.search = self.input.clone();
+                self.rebuild_visible();
+            }
+        }
+    }
+
+    pub fn input_delete(&mut self) {
+        let idx = self.input_index();
+        if let Some((_, ch)) = self.input[idx..].char_indices().next() {
+            self.input.replace_range(idx..idx + ch.len_utf8(), "");
+        }
+    }
+
+    /// delta：-1 左移，+1 右移
+    pub fn input_move(&mut self, delta: isize) {
+        let chars = self.input.chars().count();
+        let cur = chars.saturating_sub(self.input_from_end);
+        let next = (cur as isize + delta).clamp(0, chars as isize) as usize;
+        self.input_from_end = chars - next;
+    }
+
+    pub fn input_home(&mut self) {
+        self.input_from_end = self.input.chars().count();
+    }
+
+    pub fn input_end(&mut self) {
+        self.input_from_end = 0;
+    }
+
+    pub fn import_many(&mut self, lines: &[&str]) {
+        let mut nodes = 0usize;
+        let mut subs = 0usize;
+        let mut errors = 0usize;
+        for line in lines {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with("http://") || line.starts_with("https://") {
+                self.import_subscription(line);
+                subs += 1;
+            } else {
+                match parse_link(line) {
+                    Ok(list) => {
+                        for n in list {
+                            if self.store.upsert_node(&n).is_ok() {
+                                nodes += 1;
+                            } else {
+                                errors += 1;
+                            }
+                        }
+                    }
+                    Err(_) => errors += 1,
+                }
+            }
+        }
+        let _ = self.reload();
+        let sub_part = if subs > 0 {
+            format!("，{subs} 个订阅")
+        } else {
+            String::new()
+        };
+        self.set_status(format!(
+            "粘贴导入: {nodes} 个节点{sub_part}{}",
+            if errors > 0 {
+                format!("，{errors} 行失败")
+            } else {
+                String::new()
+            }
+        ));
+    }
+
     fn import_links(&mut self, text: &str) {
         match parse_link(text) {
             Ok(nodes) => {
@@ -1000,9 +1113,7 @@ impl App {
             .block_on(fetcher.fetch_for_subscription(sub))
             .context("拉取订阅失败")?;
         let mut updated = sub.clone();
-        updated.node_count = parsed.nodes.len();
-        updated.last_updated = Some(chrono::Utc::now());
-        updated.last_error = None;
+        pt_app::fetch::merge_subscription(&mut updated, &parsed);
         self.store.upsert_subscription(&updated)?;
         let stats = self.store.apply_subscription(&updated, parsed.nodes)?;
         Ok(stats)
@@ -1235,6 +1346,12 @@ impl App {
     }
 
     pub fn confirm_delete(&mut self) {
+        if self.pending_quit {
+            self.pending_quit = false;
+            self.mode = Mode::Normal;
+            self.should_quit = true;
+            return;
+        }
         let from_routing = self.pending_rule_delete.is_some();
         self.mode = if from_routing { Mode::Routing } else { Mode::Normal };
         if let Some(idx) = self.pending_rule_delete.take() {
@@ -1295,6 +1412,7 @@ impl App {
     }
 
     pub fn cancel_confirm(&mut self) {
+        self.pending_quit = false;
         let from_routing = self.pending_rule_delete.is_some();
         self.pending_delete = None;
         self.pending_group_delete = None;
@@ -1309,6 +1427,31 @@ impl App {
             .flatten()
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(0)
+    }
+
+    /// 当前分组是订阅时的流量摘要（用于节点面板标题）。
+    pub fn current_sub_traffic_text(&self) -> Option<String> {
+        let GroupFilter::Sub(id) = self.group_filter else {
+            return None;
+        };
+        let sub = self.subscriptions.iter().find(|s| s.id == id)?;
+        let mut parts: Vec<String> = Vec::new();
+        match (sub.traffic_used, sub.traffic_total) {
+            (Some(used), Some(total)) if total > 0 => {
+                parts.push(format!("{}/{}", fmt_bytes_short(used), fmt_bytes_short(total)));
+            }
+            (Some(used), _) => parts.push(fmt_bytes_short(used)),
+            _ => {}
+        }
+        if let Some(exp) = sub.expires_at {
+            let days = (exp - chrono::Utc::now()).num_days();
+            parts.push(if days < 0 {
+                "已过期".to_string()
+            } else {
+                format!("{days}d")
+            });
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
     /// 上次 Geo/规则集更新时间（本地时区，显示用）。
@@ -2032,6 +2175,14 @@ impl App {
             }
             _ => {}
         }
+        // 校验失败：回到输入框并保留原文，避免让用户重打一遍。
+        if self.status_error && self.mode == Mode::Settings {
+            self.settings_field = Some(field);
+            self.input = text.to_string();
+            self.input_from_end = 0;
+            self.input_kind = InputKind::SettingValue;
+            self.mode = Mode::Input;
+        }
     }
 
     pub fn cycle_route_mode(&mut self) {
@@ -2159,6 +2310,17 @@ impl App {
         };
         let rule = preset.to_rule();
         let name = rule.name.clone();
+        if self
+            .settings
+            .routing
+            .rules
+            .iter()
+            .any(|r| r.name == rule.name)
+        {
+            self.mode = Mode::Routing;
+            self.set_error(format!("已有同名规则“{name}”，未重复添加"));
+            return;
+        }
         self.settings.routing.rules.push(rule);
         self.routing_cursor = self.settings.routing.rules.len() - 1;
         self.save_settings();
@@ -3168,6 +3330,24 @@ impl App {
             },
             EditTarget::Rule(idx) => self.apply_rule_edit(idx, &text),
         }
+    }
+}
+
+/// 简短容量显示（状态栏/分组行用）：1.2G / 512M
+pub fn fmt_bytes_short(n: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "K", "M", "G"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n}B")
+    } else if v >= 10.0 {
+        format!("{v:.0}{}", UNITS[i])
+    } else {
+        format!("{v:.1}{}", UNITS[i])
     }
 }
 

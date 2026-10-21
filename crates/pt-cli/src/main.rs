@@ -165,11 +165,18 @@ fn import(source: &str, name: Option<&str>) -> Result<()> {
             .enable_all()
             .build()?;
         let fetcher = Fetcher::new(Duration::from_secs(20))?;
-        let parsed = rt.block_on(fetcher.fetch_and_parse(source, None))?;
+        let (text, traffic) = rt.block_on(fetcher.fetch_with_traffic(
+            source,
+            None,
+            &std::collections::BTreeMap::new(),
+        ))?;
+        let mut parsed = parse_subscription(&text).context("解析订阅内容失败")?;
+        parsed.traffic = traffic;
         let display = name
             .map(str::to_string)
             .unwrap_or_else(|| source.to_string());
-        let sub = pt_core::Subscription::new(display, source);
+        let mut sub = pt_core::Subscription::new(display, source);
+        pt_app::fetch::merge_subscription(&mut sub, &parsed);
         store.upsert_subscription(&sub)?;
         let stats = store.apply_subscription(&sub, parsed.nodes)?;
         println!(

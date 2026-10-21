@@ -5,7 +5,7 @@ pub mod ui;
 use anyhow::Result;
 use app::App;
 use ratatui::crossterm::event as term_event;
-use ratatui::crossterm::event::{Event, KeyEventKind};
+use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
 use std::io::Write;
 use std::time::Duration;
 
@@ -19,6 +19,7 @@ impl Drop for TuiGuard {
         use ratatui::crossterm::terminal::{Clear, ClearType};
 
         let mut out = std::io::stdout();
+        let _ = execute!(out, DisableBracketedPaste);
         // 先清屏再离开 alternate screen：
         // 支持 alternate screen 的终端只清临时屏；不支持的终端也能擦掉界面。
         let _ = execute!(out, Clear(ClearType::All), MoveTo(0, 0));
@@ -30,6 +31,9 @@ impl Drop for TuiGuard {
 pub fn run() -> Result<()> {
     let mut app = App::new()?;
     let mut terminal = ratatui::init();
+    // 打开 bracketed paste：粘贴多行链接时会被当成一次 Paste 事件，
+    // 而不是逐字符送进键盘处理（否则第二行起会被当成快捷键执行）。
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
     let _guard = TuiGuard;
 
     let result = run_loop(&mut terminal, &mut app);
@@ -37,6 +41,27 @@ pub fn run() -> Result<()> {
     // 终端不支持 alternate screen 时也不会把界面残留在 shell 上。
     let _ = terminal.clear();
     result
+}
+
+/// $VISUAL / $EDITOR 优先；否则探测常见编辑器，避免 Arch 这类没有 vi 的系统直接失败。
+fn pick_editor() -> Option<String> {
+    for var in ["VISUAL", "EDITOR"] {
+        if let Ok(v) = std::env::var(var) {
+            if !v.trim().is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    for cand in ["vim", "nano", "vi", "micro"] {
+        if let Some(path) = std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|d| d.join(cand))
+                .find(|p| p.is_file())
+        }) {
+            return Some(path.to_string_lossy().to_string());
+        }
+    }
+    None
 }
 
 fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
@@ -50,10 +75,12 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()
         terminal.draw(|frame| ui::draw(frame, app))?;
 
         if term_event::poll(Duration::from_millis(200))? {
-            if let Event::Key(key) = term_event::read()? {
-                if key.kind == KeyEventKind::Press {
-                    event::handle_key(app, key);
+            match term_event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    event::handle_key(app, key)
                 }
+                Event::Paste(text) => event::handle_paste(app, &text),
+                _ => {}
             }
         }
 
@@ -61,9 +88,10 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()
             match app.prepare_edit(target) {
                 Ok(path) => {
                     ratatui::restore();
-                    let editor = std::env::var("VISUAL")
-                        .or_else(|_| std::env::var("EDITOR"))
-                        .unwrap_or_else(|_| "vi".into());
+                    let Some(editor) = pick_editor() else {
+                        app.set_error("未找到编辑器：请设置 $EDITOR（如 export EDITOR=nano）");
+                        continue;
+                    };
                     let status = std::process::Command::new(&editor).arg(&path).status();
                     *terminal = ratatui::init();
                     match status {

@@ -18,12 +18,31 @@ impl Fetcher {
         Ok(Self { client })
     }
 
-    pub async fn fetch(
+    /// 拉订阅并保留 `subscription-userinfo` 头（流量/到期）。
+    pub async fn fetch_with_traffic(
         &self,
         url: &str,
         ua: Option<&str>,
         headers: &std::collections::BTreeMap<String, String>,
-    ) -> Result<String> {
+    ) -> Result<(String, pt_core::sub::SubTraffic)> {
+        let (text, info) = self.fetch_full(url, ua, headers).await?;
+        Ok((
+            text,
+            pt_core::sub::SubTraffic {
+                upload: info.upload,
+                download: info.download,
+                total: info.total,
+                expire: info.expire,
+            },
+        ))
+    }
+
+    async fn fetch_full(
+        &self,
+        url: &str,
+        ua: Option<&str>,
+        headers: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(String, TrafficInfo)> {
         if !url.starts_with("http://") && !url.starts_with("https://") {
             bail!("订阅地址必须是 http(s) URL");
         }
@@ -39,7 +58,18 @@ impl Fetcher {
         if !status.is_success() {
             bail!("订阅返回 HTTP {status}");
         }
-        resp.text().await.context("读取订阅内容失败")
+        let info = parse_traffic_headers(resp.headers());
+        let text = resp.text().await.context("读取订阅内容失败")?;
+        Ok((text, info))
+    }
+
+    pub async fn fetch(
+        &self,
+        url: &str,
+        ua: Option<&str>,
+        headers: &std::collections::BTreeMap<String, String>,
+    ) -> Result<String> {
+        Ok(self.fetch_full(url, ua, headers).await?.0)
     }
 
     pub async fn fetch_and_parse(
@@ -68,12 +98,22 @@ impl Fetcher {
         let mut succeeded = 0usize;
         for url in &urls {
             match self
-                .fetch(url, sub.user_agent.as_deref(), &sub.headers)
+                .fetch_with_traffic(url, sub.user_agent.as_deref(), &sub.headers)
                 .await
-                .and_then(|text| parse_subscription(&text).context("解析订阅内容失败"))
+                .and_then(|(text, traffic)| {
+                    parse_subscription(&text)
+                        .map(|mut p| {
+                            p.traffic = traffic;
+                            p
+                        })
+                        .context("解析订阅内容失败")
+                })
             {
                 Ok(mut part) => {
                     succeeded += 1;
+                    if !part.traffic.is_empty() {
+                        parsed.traffic = part.traffic.clone();
+                    }
                     for n in part.nodes.drain(..) {
                         if seen.insert(n.fingerprint()) {
                             parsed.nodes.push(n);
@@ -145,6 +185,19 @@ pub fn merge_subscription(sub: &mut Subscription, parsed: &ParsedSubscription) {
     sub.node_count = parsed.nodes.len();
     sub.last_updated = Some(chrono::Utc::now());
     sub.last_error = None;
+    if !parsed.traffic.is_empty() {
+        if parsed.traffic.upload.is_some() || parsed.traffic.download.is_some() {
+            sub.traffic_used = Some(
+                parsed.traffic.upload.unwrap_or(0) + parsed.traffic.download.unwrap_or(0),
+            );
+        }
+        if parsed.traffic.total.is_some() {
+            sub.traffic_total = parsed.traffic.total;
+        }
+        if let Some(exp) = parsed.traffic.expire {
+            sub.expires_at = chrono::DateTime::from_timestamp(exp, 0);
+        }
+    }
 }
 
 #[cfg(test)]

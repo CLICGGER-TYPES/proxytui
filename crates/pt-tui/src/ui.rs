@@ -203,12 +203,26 @@ fn draw_groups(frame: &mut Frame, app: &App, area: Rect) {
                     .unwrap_or_default(),
                 _ => String::new(),
             };
+            let has_traffic = matches!(g.filter, crate::app::GroupFilter::Sub(id)
+                if app.subscriptions.iter().any(|s| s.id == id
+                    && (s.traffic_used.is_some() || s.expires_at.is_some())));
+            let label = if has_traffic {
+                let budget = (area.width as usize).saturating_sub(20).max(6);
+                let total_chars = g.label.chars().count();
+                let mut short: String = g.label.chars().take(budget).collect();
+                if total_chars > budget {
+                    short.push('…');
+                }
+                short
+            } else {
+                g.label.clone()
+            };
             let mut spans = vec![
                 Span::styled(
                     format!("{icon} "),
                     Style::default().fg(if active { ACCENT } else { MUTED }),
                 ),
-                Span::styled(g.label.clone(), name_style),
+                Span::styled(label, name_style),
                 Span::styled(format!("  {}", g.count), Style::default().fg(MUTED)),
             ];
             if !memo.is_empty() {
@@ -218,6 +232,33 @@ fn draw_groups(frame: &mut Frame, app: &App, area: Rect) {
                     Style::default().fg(BORDER),
                 ));
             }
+            // 订阅的流量与到期（机场通过 subscription-userinfo 头返回）
+            if let crate::app::GroupFilter::Sub(id) = g.filter {
+                if let Some(sub) = app.subscriptions.iter().find(|s| s.id == id) {
+                    match (sub.traffic_used, sub.traffic_total) {
+                        (Some(used), Some(total)) if total > 0 => spans.push(Span::styled(
+                            format!("  {}/{}", crate::app::fmt_bytes_short(used), crate::app::fmt_bytes_short(total)),
+                            Style::default().fg(MUTED),
+                        )),
+                        (Some(used), _) => spans.push(Span::styled(
+                            format!("  {}", crate::app::fmt_bytes_short(used)),
+                            Style::default().fg(MUTED),
+                        )),
+                        _ => {}
+                    }
+                    if let Some(exp) = sub.expires_at {
+                        let days = (exp - chrono::Utc::now()).num_days();
+                        let (text, color) = if days < 0 {
+                            (" 已过期".to_string(), RED)
+                        } else if days <= 3 {
+                            (format!(" {}d", days), YELLOW)
+                        } else {
+                            (format!(" {}d", days), MUTED)
+                        };
+                        spans.push(Span::styled(text, Style::default().fg(color)));
+                    }
+                }
+            }
             Line::from(spans)
         })
         .collect();
@@ -226,8 +267,10 @@ fn draw_groups(frame: &mut Frame, app: &App, area: Rect) {
         .border_type(BorderType::Rounded)
         .border_style(border_style(app.focus == Focus::Groups))
         .title(Line::from(Span::styled(
-            " 分组 ",
-            Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+            if app.focus == Focus::Groups { "▶ 分组 " } else { "  分组 " },
+            Style::default()
+                .fg(if app.focus == Focus::Groups { ACCENT } else { MUTED })
+                .add_modifier(Modifier::BOLD),
         )))
         .padding(Padding::horizontal(1));
 
@@ -372,10 +415,37 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
             .border_type(BorderType::Rounded)
             .border_style(border_style(app.focus == Focus::Nodes))
             .title(Line::from(vec![
-                Span::styled(" 节点 ", Style::default().fg(MUTED).add_modifier(Modifier::BOLD)),
                 Span::styled(
-                    format!("{} ", app.current_group_label()),
+                    if app.focus == Focus::Nodes { "▶ 节点 " } else { "  节点 " },
+                    Style::default()
+                        .fg(if app.focus == Focus::Nodes { ACCENT } else { MUTED })
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    {
+                        let full = app.current_group_label();
+                        let short: String = full.chars().take(24).collect();
+                        if full.chars().count() > 24 {
+                            format!("{short}… ")
+                        } else {
+                            format!("{short} ")
+                        }
+                    },
                     Style::default().fg(ACCENT),
+                ),
+                Span::styled(
+                    if app.search.is_empty() {
+                        String::new()
+                    } else {
+                        format!("/{} ", app.search)
+                    },
+                    Style::default().fg(YELLOW),
+                ),
+                Span::styled(
+                    app.current_sub_traffic_text()
+                        .map(|t| format!("{t} "))
+                        .unwrap_or_default(),
+                    Style::default().fg(MUTED),
                 ),
                 Span::styled(
                     format!(
@@ -589,7 +659,9 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                 ("j/k", "选择"),
                 ("Enter", "修改"),
                 ("←/→", "调整"),
-                ("Esc", "关闭"),
+                ("Tab", "分类/字段"),
+                ("1-7", "分类直达"),
+                ("Esc", "返回"),
             ],
             "",
         ),
@@ -723,16 +795,16 @@ fn render_hints(
 
 /// 终端显示宽度：CJK 与 emoji 记 2 列。
 fn text_width(s: &str) -> usize {
-    s.chars()
-        .map(|c| {
-            let c = c as u32;
-            if c > 0x2e80 || (0x1F300..=0x1FAFF).contains(&c) {
-                2
-            } else {
-                1
-            }
-        })
-        .sum()
+    s.chars().map(char_width).sum()
+}
+
+fn char_width(c: char) -> usize {
+    let c = c as u32;
+    if c > 0x2e80 || (0x1F300..=0x1FAFF).contains(&c) {
+        2
+    } else {
+        1
+    }
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -803,13 +875,55 @@ fn draw_input(frame: &mut Frame, app: &App) {
         }
     };
 
+    let inner_w = area.width.saturating_sub(4).max(8) as usize;
     let line = if app.input.is_empty() {
         Line::from(Span::styled(placeholder, Style::default().fg(MUTED)))
     } else {
-        Line::from(vec![
-            Span::styled(app.input.clone(), Style::default().fg(TEXT)),
-            Span::styled("▏", Style::default().fg(ACCENT)),
-        ])
+        let chars: Vec<char> = app.input.chars().collect();
+        let cur = chars.len().saturating_sub(app.input_from_end);
+        // 光标可见的横向窗口：先回退装前文，再用剩余宽度装后文。
+        let mut start = cur;
+        let mut used = 0usize;
+        while start > 0 {
+            let w = char_width(chars[start - 1]);
+            if used + w + 1 > inner_w {
+                break;
+            }
+            used += w;
+            start -= 1;
+        }
+        let mut end = cur;
+        let mut used2 = used;
+        while end < chars.len() {
+            let w = char_width(chars[end]);
+            if used2 + w + 1 > inner_w {
+                break;
+            }
+            used2 += w;
+            end += 1;
+        }
+        let mut spans: Vec<Span> = Vec::new();
+        if start > 0 {
+            spans.push(Span::styled("…", Style::default().fg(MUTED)));
+        }
+        let before: String = chars[start..cur].iter().collect();
+        spans.push(Span::styled(before, Style::default().fg(TEXT)));
+        if cur < chars.len() {
+            spans.push(Span::styled(
+                chars[cur].to_string(),
+                Style::default().fg(BG).bg(ACCENT),
+            ));
+        } else {
+            spans.push(Span::styled("▏", Style::default().fg(ACCENT)));
+        }
+        let after: String = chars[(cur + 1).min(chars.len())..end].iter().collect();
+        if !after.is_empty() {
+            spans.push(Span::styled(after, Style::default().fg(TEXT)));
+        }
+        if end < chars.len() {
+            spans.push(Span::styled("…", Style::default().fg(MUTED)));
+        }
+        Line::from(spans)
     };
 
     frame.render_widget(Clear, area);
@@ -829,7 +943,13 @@ fn draw_input(frame: &mut Frame, app: &App) {
 fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
     let area = centered(52, 8, area);
 
-    let (title, target, note) = if let Some(filter) = app.pending_group_delete {
+    let (title, target, note) = if app.pending_quit {
+        (
+            " 退出 ",
+            "停止 core 并退出 proxytui？".to_string(),
+            "会断开当前连接并恢复系统代理",
+        )
+    } else if let Some(filter) = app.pending_group_delete {
         let label = app
             .groups
             .iter()
@@ -876,7 +996,10 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
             Line::from(""),
             Line::from(vec![
                 Span::styled(" y ", Style::default().fg(BG).bg(RED)),
-                Span::styled(" 删除    ", Style::default().fg(MUTED)),
+                Span::styled(
+                    if app.pending_quit { " 退出    " } else { " 删除    " },
+                    Style::default().fg(MUTED),
+                ),
                 Span::styled(" n ", Style::default().fg(BG).bg(SURFACE2)),
                 Span::styled(" 取消", Style::default().fg(MUTED)),
             ]),
@@ -1992,7 +2115,8 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         Line::from(""),
         section("全局"),
         key("Tab", "切换 分组页 / 节点页"),
-        key("i", "导入链接 / 订阅 URL / 本地文件"),
+        key("i", "导入链接 / 订阅 URL / 本地文件（支持粘贴多行）"),
+        key("C", "切换内核（sing-box / Xray / mihomo）"),
         key(",", "设置页（core / 策略 / TUN / 直连）"),
         key("s / R / C", "断开 / 重启 core / 切换内核"),
         key("L", "显示 / 隐藏日志"),
@@ -2040,9 +2164,13 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         key("Space", "启用 / 禁用"),
         key("J / K", "下移 / 上移规则"),
         key("d", "删除规则"),
+        key("c / b", "切换 绕过大陆 / 广告拦截"),
         key("Esc", "返回设置页"),
         Line::from(""),
         section("设置页（, 打开）"),
+        key("Tab", "切换 分类栏 / 字段栏"),
+        key("1 - 7", "直接跳到某个分类"),
+        key("Ctrl+U", "清空当前输入"),
         key("j / k", "上下选择设置项"),
         key("Enter", "切换开关 / 编辑数值"),
         key("← / →", "调整开关、端口、并发"),

@@ -20,6 +20,25 @@ pub struct ParsedSubscription {
     pub nodes: Vec<Node>,
     pub format: Option<SubFormat>,
     pub warnings: Vec<String>,
+    /// 机场通过 `subscription-userinfo` 头返回的流量/到期信息
+    pub traffic: SubTraffic,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct SubTraffic {
+    pub upload: Option<u64>,
+    pub download: Option<u64>,
+    pub total: Option<u64>,
+    pub expire: Option<i64>,
+}
+
+impl SubTraffic {
+    pub fn is_empty(&self) -> bool {
+        self.upload.is_none()
+            && self.download.is_none()
+            && self.total.is_none()
+            && self.expire.is_none()
+    }
 }
 
 /// 订阅内容自动嗅探。顺序：sing-box JSON → Clash YAML → Base64 列表 → 纯文本。
