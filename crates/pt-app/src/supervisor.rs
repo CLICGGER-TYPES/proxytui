@@ -107,15 +107,18 @@ pub struct Supervisor {
 impl Supervisor {
     pub fn new(spec: CoreSpec, run_dir: impl Into<PathBuf>) -> Self {
         let run_dir = run_dir.into();
+        let log_path = run_dir.join("core.log");
+        // 从文件末尾开始：新实例不该显示上一个 core 进程残留的日志。
+        let offset = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
         Self {
             spec,
-            log_path: run_dir.join("core.log"),
+            log_path,
             run_dir,
             child: None,
             adopted_pid: None,
             envs: Vec::new(),
             log_cache: Mutex::new(LogCache {
-                offset: 0,
+                offset,
                 lines: VecDeque::with_capacity(LOG_CAPACITY),
             }),
             started_at: None,
@@ -141,6 +144,11 @@ impl Supervisor {
     }
 
     pub fn adopt(&mut self, pid: i32) {
+        // 接管的是正在跑的 core：从头回放它的日志才有意义。
+        if let Ok(mut c) = self.log_cache.lock() {
+            c.offset = 0;
+            c.lines.clear();
+        }
         self.adopted_pid = Some(pid);
         self.push_log(format!("[core] 已接管运行中的进程 pid={pid}"));
     }

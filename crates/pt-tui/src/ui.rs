@@ -1141,7 +1141,7 @@ fn draw_routing(frame: &mut Frame, app: &App, area: Rect) {
                     Style::default().fg(if r.enabled { GREEN } else { MUTED }),
                 ),
                 Span::styled(
-                    format!("{:<18}", r.name),
+                    pad_label(&r.name, 18),
                     Style::default().fg(TEXT),
                 ),
                 Span::styled(format!("{:<8}", action.0), Style::default().fg(action.1)),
@@ -1210,7 +1210,7 @@ fn draw_preset_pick(frame: &mut Frame, app: &App, area: Rect) {
                 .map(|s| s.to_string())
                 .collect();
             ListItem::new(Line::from(vec![
-                Span::styled(format!("{:<14}", p.name), Style::default().fg(TEXT)),
+                Span::styled(pad_label(p.name, 14), Style::default().fg(TEXT)),
                 Span::styled(format!("{:<8}", action), Style::default().fg(color)),
                 Span::styled(conds.join(","), Style::default().fg(MUTED)),
             ]))
@@ -1377,8 +1377,8 @@ fn draw_connections(frame: &mut Frame, app: &App, area: Rect) {
                 &c.host
             };
             ListItem::new(Line::from(vec![
-                Span::styled(format!("{:<40}", host), Style::default().fg(TEXT)),
-                Span::styled(format!("{:<14}", c.chains), Style::default().fg(MUTED)),
+                Span::styled(pad_label(host, 40), Style::default().fg(TEXT)),
+                Span::styled(pad_label(&c.chains, 14), Style::default().fg(MUTED)),
                 Span::styled(
                     format!("↑{} ↓{}", fmt_bytes(c.upload), fmt_bytes(c.download)),
                     Style::default().fg(CYAN),
@@ -2133,7 +2133,7 @@ fn draw_pick_group(frame: &mut Frame, app: &App, area: Rect) {
 fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
     let key = |k: &'static str, d: &'static str| {
         Line::from(vec![
-            Span::styled(format!(" {k:<14}"), Style::default().fg(ACCENT)),
+            Span::styled(format!(" {}", pad_label(k, 14)), Style::default().fg(ACCENT)),
             Span::styled(d, Style::default().fg(TEXT)),
         ])
     };
