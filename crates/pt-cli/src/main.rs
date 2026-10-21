@@ -441,7 +441,10 @@ fn daemon() -> Result<()> {
         }
     };
     let run_dir = cache_dir().join("run");
-    // 上次 daemon 被 SIGKILL 时可能留下孤儿 core，先清掉再启动
+    // 已有实例在跑时不能直接清理（会误杀它的 core）；只有 pid 已死才清理残留。
+    if let Some(pid) = pt_app::Supervisor::adopt_pid(&run_dir, settings.core.binary()) {
+        anyhow::bail!("已有 core 在运行 (pid {pid})：先退出另一个 TUI/daemon 实例");
+    }
     pt_app::Supervisor::cleanup_stale(&run_dir);
     let spec = pt_app::CoreSpec::detect(settings.core)?;
     let mut sup = pt_app::Supervisor::new(spec, &run_dir);

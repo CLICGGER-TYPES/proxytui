@@ -239,7 +239,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
 
     if app.mode == Mode::Routing {
         match key.code {
-            KeyCode::Esc => app.mode = Mode::Settings,
+            KeyCode::Esc => app.mode = app.routing_return,
             KeyCode::Char('j') | KeyCode::Down => app.routing_down(),
             KeyCode::Char('k') | KeyCode::Up => app.routing_up(),
             KeyCode::Char('g') | KeyCode::Home => app.routing_top(),
@@ -271,7 +271,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     app.settings_category_focus = true;
                 }
             }
-            KeyCode::Char(',') => app.mode = Mode::Normal,
+            KeyCode::Char(',') => {
+                app.save_settings_pos();
+                app.mode = Mode::Normal;
+            }
             KeyCode::Char('/') => {
                 app.mode = Mode::Input;
                 app.input_kind = InputKind::SettingSearch;
@@ -486,7 +489,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('t') | KeyCode::Char('T') | KeyCode::Char('p') | KeyCode::Char('P')
         | KeyCode::Char('D') | KeyCode::Char('e') | KeyCode::Char('m')
-        | KeyCode::Char('x') | KeyCode::Char('o') | KeyCode::Char('/') | KeyCode::Char('u') => {
+        | KeyCode::Char('x') | KeyCode::Char('o') | KeyCode::Char('/') => {
             app.set_error("先按 Tab 切到节点页再操作节点");
         }
         _ => {}

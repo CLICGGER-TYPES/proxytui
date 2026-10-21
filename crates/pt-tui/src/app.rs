@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, bail};
 use pt_app::{CoreSpec, Fetcher, Store, Supervisor, SystemProxy};
-use pt_core::config::singbox_config;
 use pt_core::link::parse_link;
 use pt_core::settings::{ConnectStrategy, CoreKind, Settings};
 use pt_core::model::NodeSort;
@@ -296,6 +295,8 @@ pub struct App {
     pub settings_category_focus: bool,
     pub settings_field: Option<SettingsField>,
     pub routing_cursor: usize,
+    /// 从哪个模式进入路由页，Esc 时返回原处（节点页 r 直达 / 设置页进入）
+    pub routing_return: Mode,
     pub pending_rule_delete: Option<usize>,
     pub pending_quit: bool,
     /// 待确认删除的重复节点（按指纹去重时收集）
@@ -469,6 +470,7 @@ impl App {
             settings_category_focus: true,
             settings_field: None,
             routing_cursor: 0,
+            routing_return: Mode::Settings,
             pending_rule_delete: None,
             pending_quit: false,
             pending_dedupe: Vec::new(),
@@ -585,17 +587,10 @@ impl App {
         }
         // 首启最常见的中断：端口被别的代理占着。自动临时换一个空闲端口，
         // 但只在本次会话生效，避免悄悄改用户配置。
-        fn free_port_near(preferred: u16) -> Option<u16> {
-            for p in preferred.saturating_add(1)..=preferred.saturating_add(50) {
-                if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
-                    return Some(p);
-                }
-            }
-            (20000..25000).find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
-        }
         if std::net::TcpListener::bind(("127.0.0.1", app.settings.mixed_port)).is_err() {
             let old = app.settings.mixed_port;
-            if let Some(new) = free_port_near(old) {
+            let avoid = [app.settings.api_port, app.settings.lan_port.unwrap_or(0)];
+            if let Some(new) = pick_free_port(old, &avoid) {
                 app.settings.mixed_port = new;
                 app.alert = Some(format!(
                     "混合端口 {old} 被占用，本次改用 {new}（可在 网络→混合端口 固定）"
@@ -605,7 +600,8 @@ impl App {
             }
         }
         if std::net::TcpListener::bind(("127.0.0.1", app.settings.api_port)).is_err() {
-            if let Some(new) = free_port_near(app.settings.api_port) {
+            let avoid = [app.settings.mixed_port, app.settings.lan_port.unwrap_or(0)];
+            if let Some(new) = pick_free_port(app.settings.api_port, &avoid) {
                 app.settings.api_port = new;
             }
         }
@@ -2444,7 +2440,6 @@ impl App {
                 self.save_settings();
             }
             SettingsField::DnsProfile => self.open_dns_profile_pick(),
-            SettingsField::DnsProfile => {}
             SettingsField::DnsEnabled => {
                 self.settings.dns.enabled = !self.settings.dns.enabled;
                 self.save_settings();
@@ -3141,6 +3136,7 @@ impl App {
     /// 节点页 r：直接进入路由规则页，不用再钻设置层级。
     pub fn open_routing_direct(&mut self) {
         self.routing_cursor = 0;
+        self.routing_return = Mode::Normal;
         self.mode = Mode::Routing;
     }
 
@@ -4401,6 +4397,30 @@ pub fn fmt_bytes_short(n: u64) -> String {
         format!("{v:.0}{}", UNITS[i])
     } else {
         format!("{v:.1}{}", UNITS[i])
+    }
+}
+
+/// 从 preferred 附近找一个可绑定的端口，跳过 avoid 里的端口（API/LAN 不能撞车）。
+pub fn pick_free_port(preferred: u16, avoid: &[u16]) -> Option<u16> {
+    let usable = |p: u16| {
+        !avoid.contains(&p)
+            && std::net::TcpListener::bind(("127.0.0.1", p)).is_ok()
+    };
+    (preferred.saturating_add(1)..=preferred.saturating_add(50))
+        .find(|p| usable(*p))
+        .or_else(|| (20000..25000u16).find(|p| usable(*p)))
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::pick_free_port;
+
+    #[test]
+    fn skips_avoided_ports() {
+        let a = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let busy = a.local_addr().unwrap().port();
+        let p = pick_free_port(busy.saturating_sub(1), &[busy]).unwrap();
+        assert_ne!(p, busy);
     }
 }
 

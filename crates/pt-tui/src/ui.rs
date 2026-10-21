@@ -140,6 +140,38 @@ fn draw_compact(frame: &mut Frame, app: &App, area: Rect) {
         chunks[2],
     );
 
+    // 设置/路由等页面在窄屏下不静默消失：明确告知需要放大，而不是让按键“无反应”。
+    let needs_wide = matches!(
+        app.mode,
+        Mode::Settings
+            | Mode::Routing
+            | Mode::Help
+            | Mode::PresetPick
+            | Mode::ProfilePick
+            | Mode::DnsProfilePick
+            | Mode::SubEdit
+            | Mode::RuleEdit
+            | Mode::ChainPick
+            | Mode::PickGroup
+            | Mode::Connections
+            | Mode::Share
+    );
+    if needs_wide {
+        let r = Rect {
+            x: 0,
+            y: chunks[1].y + chunks[1].height.saturating_sub(1),
+            width: area.width,
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "此页面需放大到 ≥60x16",
+                Style::default().fg(YELLOW),
+            ))),
+            r,
+        );
+    }
+
     if app.mode == Mode::Input {
         let h = 3.min(area.height);
         let r = Rect {
