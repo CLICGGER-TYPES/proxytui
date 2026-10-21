@@ -96,7 +96,9 @@ pub fn update_all(
         report.geo_ok = true;
         report.geo_skipped = true;
     } else {
-        match geo::ensure_xray_geo_proxied(geo_dir, force, proxy) {
+        // 已经判定要更新（上游有新发布或本地缺失），必须以 force 调下载器，
+        // 否则会被 ensure_xray_geo 的“文件已存在就返回”短路，形成假成功。
+        match geo::ensure_xray_geo_proxied(geo_dir, true, proxy) {
             Ok(()) => report.geo_ok = true,
             Err(e) => report.geo_error = Some(format!("{e:#}")),
         }

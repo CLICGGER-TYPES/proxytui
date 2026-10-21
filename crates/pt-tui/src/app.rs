@@ -843,7 +843,8 @@ impl App {
             self.init_supervisor();
         }
 
-        self.ensure_rule_sets()?;
+        // 规则集下载失败不该阻断连接：缺失的规则由配置侧跳过，只在状态栏告警。
+        let ruleset_warning = self.ensure_rule_sets().err().map(|e| format!("{e:#}"));
         let prev = self.chain_prev();
         let next = self.chain_next();
         let Some(sup) = self.supervisor.as_mut() else {
@@ -896,6 +897,10 @@ impl App {
             "已连接: {}  ({}:{})",
             node.name, "127.0.0.1", self.settings.mixed_port
         ));
+        // core 起来后代理可用：若之前 Geo 还没下成功，这次走代理补下。
+        if let Some(warning) = ruleset_warning {
+            self.set_error(format!("已连接，但部分规则集下载失败: {warning}"));
+        }
         // core 起来后代理可用：若之前 Geo 还没下成功，这次走代理补下。
         if !pt_app::geo::has_xray_geo(&self.geo_dir) {
             self.maybe_update_geo(false);
@@ -1411,12 +1416,15 @@ impl App {
         if self.core_busy {
             return;
         }
+        let proxy = self
+            .running
+            .then(|| format!("http://127.0.0.1:{}", self.settings.mixed_port));
         let (tx, rx) = mpsc::channel();
         self.core_rx = Some(rx);
         self.core_busy = true;
         self.set_status("正在下载内核更新…");
         std::thread::spawn(move || {
-            let results = pt_app::coreupdate::update_outdated()
+            let results = pt_app::coreupdate::update_outdated(proxy.as_deref())
                 .into_iter()
                 .map(|(kind, result)| (kind, result.map_err(|e| format!("{e:#}"))))
                 .collect();
@@ -1721,7 +1729,9 @@ impl App {
             SettingsField::TunStack => self.cycle_tun_stack(),
             SettingsField::TunMtu => self.begin_setting_input(SettingsField::TunMtu),
             SettingsField::AllowLan => self.toggle_allow_lan(),
-            SettingsField::AuthUser | SettingsField::AuthPass | SettingsField::BindInterface => {}
+            SettingsField::AuthUser => self.begin_setting_input(SettingsField::AuthUser),
+            SettingsField::AuthPass => self.begin_setting_input(SettingsField::AuthPass),
+            SettingsField::BindInterface => self.begin_setting_input(SettingsField::BindInterface),
             SettingsField::LogLevel => self.cycle_log_level(),
             SettingsField::Udp => self.toggle_udp(),
             SettingsField::LanPort => self.begin_setting_input(SettingsField::LanPort),
@@ -1974,6 +1984,12 @@ impl App {
                     self.set_status("局域网端口已关闭");
                 } else {
                     match text.parse::<u16>() {
+                        Ok(p) if p == self.settings.mixed_port => {
+                            self.set_error(format!("局域网端口不能和混合端口相同（{p}）"));
+                        }
+                        Ok(p) if p == self.settings.api_port => {
+                            self.set_error(format!("局域网端口不能和 API 端口相同（{p}）"));
+                        }
                         Ok(p) if p > 0 => {
                             self.settings.lan_port = Some(p);
                             self.save_settings();
@@ -2819,7 +2835,18 @@ impl App {
                 Ok(Ok(msg)) => {
                     self.geo_inflight = false;
                     self.apply_geo_env();
-                    self.set_status(msg);
+                    // srs/geo 在 core 启动时读入内存，更新后不重启等于没生效。
+                    let restarted = self.running;
+                    if restarted {
+                        self.restart_core();
+                    }
+                    if !self.status_error {
+                        self.set_status(if restarted {
+                            format!("{msg}（已重启 core 生效）")
+                        } else {
+                            msg
+                        });
+                    }
                 }
                 Ok(Err(e)) => {
                     self.geo_inflight = false;
@@ -2878,8 +2905,21 @@ impl App {
                         })
                         .collect();
                     if fail.is_empty() {
+                        let was_running = self.running;
+                        // init_supervisor 会替换 Supervisor，旧对象的 Drop 会停掉正在跑的 core，
+                        // 所以这里必须显式重启，否则 UI 显示已连接但实际没有监听。
                         self.init_supervisor();
-                        self.set_status(format!("内核已更新: {}", ok.join("; ")));
+                        if was_running {
+                            self.running = false;
+                            self.restart_core();
+                        }
+                        if !self.status_error {
+                            self.set_status(format!(
+                                "内核已更新: {}{}",
+                                ok.join("; "),
+                                if was_running { "（已重启 core）" } else { "" }
+                            ));
+                        }
                     } else {
                         self.set_error(format!("内核更新失败: {}", fail.join("; ")));
                     }

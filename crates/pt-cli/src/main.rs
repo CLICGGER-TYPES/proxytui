@@ -54,7 +54,11 @@ enum Cmd {
     /// 导出节点分享链接
     Export,
     /// 更新 Xray geo 文件和 sing-box 规则集
-    GeoUpdate,
+    GeoUpdate {
+        /// 仅在上游有更新时下载（不强制重下）
+        #[arg(long)]
+        if_needed: bool,
+    },
     /// 检查内核（sing-box / Xray / mihomo）上游是否有新版本
     CoreCheck,
     /// 下载并替换内核到上游最新版（默认只更新有更新的）
@@ -117,7 +121,7 @@ fn main() -> Result<()> {
         Cmd::Backup { path } => backup(&path),
         Cmd::Restore { path } => restore(&path),
         Cmd::Export => export(),
-        Cmd::GeoUpdate => geo_update(),
+        Cmd::GeoUpdate { if_needed } => geo_update(if_needed),
         Cmd::CoreCheck => core_check(),
         Cmd::CoreUpdate { core, force } => core_update(core.as_deref(), force),
         Cmd::Daemon => daemon(),
@@ -668,13 +672,13 @@ fn import_v2rayn(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn geo_update() -> Result<()> {
+fn geo_update(if_needed: bool) -> Result<()> {
     let store = open_store()?;
     let settings = settings_with_rulesets(&store)?;
     let dir = pt_app::geo::geo_dir(&settings.ruleset_dir);
     let ruleset = std::path::PathBuf::from(&settings.ruleset_dir);
     println!("更新 Geo 与规则集 → {} / {} ...", dir.display(), ruleset.display());
-    let report = pt_app::assets::update_all(&dir, &ruleset, &settings, true, None);
+    let report = pt_app::assets::update_all(&dir, &ruleset, &settings, !if_needed, None);
     println!("{}", report.summary());
     if !report.ok() {
         bail!("部分数据更新失败");

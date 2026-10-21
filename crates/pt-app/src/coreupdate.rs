@@ -90,7 +90,12 @@ fn version_parts(s: &str) -> Vec<u64> {
 
 /// 语义化版本比较（忽略预发布后缀）。
 pub fn version_cmp(a: &str, b: &str) -> Ordering {
-    version_parts(a).cmp(&version_parts(b))
+    let (mut pa, mut pb) = (version_parts(a), version_parts(b));
+    // 1.14 与 1.14.0 是同一版本，补零后再比。
+    let len = pa.len().max(pb.len());
+    pa.resize(len, 0);
+    pb.resize(len, 0);
+    pa.cmp(&pb)
 }
 
 fn run_version(kind: CoreKind, path: &Path) -> Option<String> {
@@ -103,12 +108,14 @@ fn run_version(kind: CoreKind, path: &Path) -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
-fn client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+fn client(proxy: Option<&str>) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(300))
-        .user_agent("proxytui/0.1")
-        .build()
-        .context("创建 HTTP 客户端失败")
+        .user_agent("proxytui/0.1");
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(reqwest::Proxy::all(proxy)?);
+    }
+    builder.build().context("创建 HTTP 客户端失败")
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {
@@ -273,7 +280,7 @@ pub fn check(kind: CoreKind) -> CoreStatus {
         status.error = Some("未安装".into());
         return status;
     }
-    let checked = client().and_then(|c| Ok((c, runtime()?))).and_then(|(c, rt)| {
+    let checked = client(None).and_then(|c| Ok((c, runtime()?))).and_then(|(c, rt)| {
         latest_release(kind, &c, &rt).map(|(tag, _)| normalize_version(&tag))
     });
     match checked {
@@ -296,12 +303,17 @@ pub fn check_all() -> Vec<CoreStatus> {
 
 /// 下载并替换单个内核；仅当本地版本落后（或 `force`）时执行。
 pub fn update(kind: CoreKind, force: bool) -> Result<String> {
+    update_proxied(kind, force, None)
+}
+
+/// `proxy` 形如 `http://127.0.0.1:7890`，与 geo 更新一致：弱网/受限网络走本地代理。
+pub fn update_proxied(kind: CoreKind, force: bool, proxy: Option<&str>) -> Result<String> {
     let spec = crate::CoreSpec::detect(kind)
         .with_context(|| format!("未找到 {} 可执行文件，先在 PATH 中安装", kind.binary()))?;
     let dest = spec.binary.clone();
     let current = run_version(kind, &dest);
 
-    let client = client()?;
+    let client = client(proxy)?;
     let rt = runtime()?;
     let (tag, assets) = latest_release(kind, &client, &rt)?;
     let latest = normalize_version(&tag);
@@ -332,8 +344,12 @@ pub fn update(kind: CoreKind, force: bool) -> Result<String> {
 
     let dir = dest.parent().unwrap_or_else(|| Path::new("."));
     let tmp = dir.join(format!(".{}.new-{}", kind.binary(), std::process::id()));
-    std::fs::write(&tmp, &raw)
-        .with_context(|| format!("写入 {} 失败（目录是否可写？）", tmp.display()))?;
+    std::fs::write(&tmp, &raw).with_context(|| {
+        format!(
+            "写入 {} 失败（目录不可写；系统目录需要 sudo，建议把内核放到 ~/.local/bin）",
+            tmp.display()
+        )
+    })?;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
 
     // 先确认新二进制能跑，再动原文件。
@@ -343,15 +359,17 @@ pub fn update(kind: CoreKind, force: bool) -> Result<String> {
     }
 
     let backup = dir.join(format!("{}.bak", kind.binary()));
-    let had_backup = std::fs::copy(&dest, &backup).is_ok();
+    // 备份失败就不要替换：没有回滚手段时宁可不动原文件。
+    if let Err(e) = std::fs::copy(&dest, &backup) {
+        let _ = std::fs::remove_file(&tmp);
+        bail!("备份 {} 失败，已放弃更新: {e}", dest.display());
+    }
     if let Err(e) = std::fs::rename(&tmp, &dest) {
         let _ = std::fs::remove_file(&tmp);
         bail!("替换 {} 失败: {e}", dest.display());
     }
     if run_version(kind, &dest).is_none() {
-        if had_backup {
-            let _ = std::fs::rename(&backup, &dest);
-        }
+        let _ = std::fs::rename(&backup, &dest);
         bail!("替换后校验失败，已回滚 {}", kind.binary());
     }
     let _ = std::fs::remove_file(&backup);
@@ -365,12 +383,12 @@ pub fn update(kind: CoreKind, force: bool) -> Result<String> {
 }
 
 /// 更新所有“有更新”的内核，返回逐个结果。
-pub fn update_outdated() -> Vec<(CoreKind, Result<String>)> {
+pub fn update_outdated(proxy: Option<&str>) -> Vec<(CoreKind, Result<String>)> {
     let statuses = check_all();
     let mut out = Vec::new();
     for st in statuses {
         if st.has_update() {
-            let result = update(st.kind, false);
+            let result = update_proxied(st.kind, false, proxy);
             out.push((st.kind, result));
         }
     }

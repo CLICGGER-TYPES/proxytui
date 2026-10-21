@@ -660,41 +660,79 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         ),
         _ => (
             &[
+                // 80 列只放得下前几项，必须把入口类键位排在前面。
                 ("Enter", "连接"),
+                ("i", "导入"),
+                ("/", "搜索"),
+                (",", "设置"),
+                ("?", "帮助"),
+                ("q", "退出"),
                 ("t/T", "测速"),
-                ("S", "速度"),
                 ("c", "连接"),
+                ("S", "速度"),
                 ("Q", "二维码"),
                 ("e", "编辑"),
                 ("m", "分组"),
                 ("d", "删除"),
-                ("i", "导入"),
-                ("?", "帮助"),
-                (",", "设置"),
-                ("q", "退出"),
             ],
             "Tab 分组",
         ),
     };
 
-    let mut spans = Vec::new();
+    render_hints(frame, area, hints, tab_hint);
+}
+
+/// 按可用宽度裁剪提示：放不下的尾项直接丢掉，末尾补 “…” 而不是被终端硬截。
+fn render_hints(
+    frame: &mut Frame,
+    area: Rect,
+    hints: &[(&str, &str)],
+    tab_hint: &str,
+) {
+    let budget = area.width as usize;
+    let mut spans: Vec<Span> = Vec::new();
+    let mut used = 0usize;
+    let mut dropped = false;
+
+    if !tab_hint.is_empty() {
+        let chunk = format!(" {tab_hint} ");
+        used += text_width(&chunk);
+        spans.push(Span::styled(chunk, Style::default().fg(ACCENT)));
+    }
     for (key, label) in hints {
+        let key_chunk = format!(" {key} ");
+        let label_chunk = format!(" {label} ");
+        let w = text_width(&key_chunk) + text_width(&label_chunk);
+        // 至少留 1 列给省略号
+        if used + w + 1 > budget {
+            dropped = true;
+            break;
+        }
+        used += w;
         spans.push(Span::styled(
-            format!(" {key} "),
+            key_chunk,
             Style::default().fg(BG).bg(SURFACE2).add_modifier(Modifier::BOLD),
         ));
-        spans.push(Span::styled(
-            format!(" {label} "),
-            Style::default().fg(MUTED),
-        ));
+        spans.push(Span::styled(label_chunk, Style::default().fg(MUTED)));
     }
-    if !tab_hint.is_empty() {
-        spans.push(Span::styled(
-            format!(" {tab_hint} "),
-            Style::default().fg(ACCENT),
-        ));
+    if dropped && used + 2 <= budget {
+        spans.push(Span::styled("…", Style::default().fg(BORDER)));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// 终端显示宽度：CJK 与 emoji 记 2 列。
+fn text_width(s: &str) -> usize {
+    s.chars()
+        .map(|c| {
+            let c = c as u32;
+            if c > 0x2e80 || (0x1F300..=0x1FAFF).contains(&c) {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -1080,8 +1118,44 @@ fn draw_share(frame: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::from(spans));
     }
     let qr_h = lines.len() as u16;
-    let height = qr_h + 6;
-    let popup = centered(((width + 6).min(area.width as usize)) as u16, height, area);
+    let want_h = qr_h + 6;
+    let popup_w = ((width + 6).min(area.width as usize)) as u16;
+
+    // 终端放不下二维码时不要溢出到日志区：退化成可读的文本分享。
+    if want_h + 2 > area.height || popup_w + 2 > area.width {
+        let popup = centered(
+            area.width.saturating_sub(4).min(80),
+            area.height.saturating_sub(2).min(12),
+            area,
+        );
+        let mut text: Vec<Line> = vec![
+            Line::from(Span::styled(
+                "终端太小，无法显示二维码；复制下面的链接导入：",
+                Style::default().fg(MUTED),
+            )),
+            Line::from(""),
+        ];
+        for chunk in wrap_text(&app.share_link, popup.width.saturating_sub(4) as usize) {
+            text.push(Line::from(Span::styled(chunk, Style::default().fg(TEXT))));
+        }
+        text.push(Line::from(""));
+        text.push(Line::from(Span::styled("Esc 关闭", Style::default().fg(BORDER))));
+        frame.render_widget(Clear, popup);
+        fill(popup, frame);
+        frame.render_widget(
+            Paragraph::new(text).block(
+                Block::bordered()
+                    .border_type(BorderType::Rounded)
+                    .title(Span::styled(" 分享链接 ", Style::default().fg(ACCENT)))
+                    .border_style(Style::default().fg(ACCENT))
+                    .padding(Padding::horizontal(1)),
+            ),
+            popup,
+        );
+        return;
+    }
+    let height = want_h;
+    let popup = centered(popup_w, height, area);
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         "手机扫码导入",
@@ -1914,6 +1988,7 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         Line::from(""),
         section("全局"),
         key("Tab", "切换 分组页 / 节点页"),
+        key("i", "导入链接 / 订阅 URL / 本地文件"),
         key(",", "设置页（core / 策略 / TUN / 直连）"),
         key("s / R / C", "断开 / 重启 core / 切换内核"),
         key("L", "显示 / 隐藏日志"),
@@ -1925,6 +2000,7 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         key("Enter", "进入分组，切到节点页"),
         key("n / r", "新建分组 / 重命名"),
         key("d / u", "删除分组或订阅 / 更新订阅"),
+        key("i", "导入链接 / 订阅"),
         Line::from(""),
         section("节点页"),
         key("j / k / g / G", "移动"),
@@ -1933,6 +2009,7 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         key("S", "下载测速（MB/s）"),
         key("c", "连接列表（d 关闭选中连接）"),
         key("Q", "显示节点分享二维码"),
+        key("i / /", "导入 / 搜索节点"),
         key("Esc", "测速中按 Esc 取消"),
         key("e", "编辑节点配置"),
         key("m / x", "移动分组 / 移出手动分组"),
@@ -1976,7 +2053,9 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
     let max_h = area.height.saturating_sub(2).max(6);
     let wanted = text.len() as u16 + 2;
     let h = wanted.min(max_h);
-    let area = centered(66, h, area);
+    // 小终端下加宽，长条目靠 wrap 折行而不是被裁掉。
+    let width = area.width.saturating_sub(4).min(96).max(40);
+    let area = centered(width, h, area);
     let view = (h.saturating_sub(2)) as usize;
     let max_scroll = text.len().saturating_sub(view) as u16;
     let scroll = app.help_scroll.min(max_scroll);
@@ -1986,6 +2065,7 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(
         Paragraph::new(text)
             .scroll((scroll, 0))
+            .wrap(Wrap { trim: false })
             .block(
                 Block::bordered()
                     .border_type(BorderType::Rounded)
@@ -1998,6 +2078,27 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 // ---------------------------------------------------------------- helpers
+
+/// 按显示宽度硬换行（用于分享链接这种无空格长串）。
+fn wrap_text(s: &str, width: usize) -> Vec<String> {
+    let width = width.max(8);
+    let mut out = Vec::new();
+    let mut line = String::new();
+    let mut used = 0usize;
+    for ch in s.chars() {
+        let w = if (ch as u32) > 0x2e80 { 2 } else { 1 };
+        if used + w > width && !line.is_empty() {
+            out.push(std::mem::take(&mut line));
+            used = 0;
+        }
+        line.push(ch);
+        used += w;
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    out
+}
 
 /// 把旗帜 emoji（两个 regional indicator）转成 ASCII 国家码，避免宽字符残影。
 fn display_name(name: &str) -> String {

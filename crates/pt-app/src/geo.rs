@@ -61,7 +61,13 @@ pub fn local_geo_mtime(dir: &Path) -> Option<i64> {
 }
 
 pub fn has_xray_geo(dir: &Path) -> bool {
-    dir.join("geoip.dat").is_file() && dir.join("geosite.dat").is_file()
+    // 正常文件是 11MB / 16MB；几百字节的残缺下载不能算有效。
+    const MIN_DAT: u64 = 512 * 1024;
+    ["geoip.dat", "geosite.dat"].iter().all(|name| {
+        std::fs::metadata(dir.join(name))
+            .map(|m| m.len() >= MIN_DAT)
+            .unwrap_or(false)
+    })
 }
 
 /// 下载/更新 Xray geoip.dat 与 geosite.dat。
