@@ -371,6 +371,7 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
+    let name_width = (area.width as usize).saturating_sub(34).max(6);
     let rows: Vec<Row> = app
         .visible
         .iter()
@@ -973,7 +974,10 @@ fn draw_input(frame: &mut Frame, app: &App) {
 }
 
 fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
-    let area = centered(52, 8, area);
+    // 目标名可能很长：弹窗随终端变宽，并把说明折行，避免看不到删的是什么。
+    let width = area.width.saturating_sub(6).clamp(40, 76);
+    let height = area.height.saturating_sub(2).clamp(8, 12);
+    let area = centered(width, height, area);
 
     let (title, target, note) = if app.pending_quit {
         (
@@ -1026,6 +1030,7 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
             ]),
             Line::from(Span::styled(note, Style::default().fg(BORDER))),
             Line::from(""),
+            Line::from(""),
             Line::from(vec![
                 Span::styled(" y ", Style::default().fg(BG).bg(RED)),
                 Span::styled(
@@ -1036,6 +1041,7 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
                 Span::styled(" 取消", Style::default().fg(MUTED)),
             ]),
         ])
+        .wrap(Wrap { trim: false })
         .block(
             Block::bordered()
                 .border_type(BorderType::Rounded)
@@ -2242,6 +2248,25 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 // ---------------------------------------------------------------- helpers
+
+/// 按显示宽度截断并在末尾加省略号（列表列宽固定时用）。
+fn truncate_display(s: &str, width: usize) -> String {
+    if text_width(s) <= width {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in s.chars() {
+        let w = char_width(ch);
+        if used + w + 1 > width {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out.push('…');
+    out
+}
 
 /// 按显示宽度硬换行（用于分享链接这种无空格长串）。
 fn wrap_text(s: &str, width: usize) -> Vec<String> {

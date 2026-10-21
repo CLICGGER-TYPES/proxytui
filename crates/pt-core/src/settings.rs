@@ -80,6 +80,7 @@ pub enum TunStack {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TunSettings {
     pub enabled: bool,
     pub stack: TunStack,
@@ -125,9 +126,11 @@ impl RouteAction {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RouteRule {
+    #[serde(default)]
     pub name: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
     pub action: RouteAction,
     /// 例：example.com、*.google.com、keyword:ads、geosite:cn
     #[serde(default)]
@@ -143,6 +146,7 @@ pub struct RouteRule {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RoutingSettings {
     /// 预置：国内域名/IP 直连
     pub cn_direct: bool,
@@ -181,6 +185,7 @@ pub fn default_route_rules() -> Vec<RouteRule> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DnsSettings {
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -222,6 +227,7 @@ impl Default for DnsSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub core: CoreKind,
     pub mode: RouteMode,
@@ -371,5 +377,30 @@ impl Settings {
         } else {
             None
         }
+    }
+}
+
+
+#[cfg(test)]
+mod compat_tests {
+    use super::*;
+
+    /// 旧版/不完整的 settings JSON 必须能加载：缺字段用 Default 补齐。
+    #[test]
+    fn partial_settings_json_falls_back_to_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"tun":{"enabled":true},"mixed_port":7890}"#)
+            .expect("缺字段的 settings 应该能反序列化");
+        assert!(s.tun.enabled);
+        assert_eq!(s.tun.stack, TunStack::Mixed, "缺 stack 应回落到默认");
+        assert_eq!(s.tun.mtu, 9000, "缺 mtu 应回落到默认");
+        assert_eq!(s.mixed_port, 7890);
+
+        let empty: Settings = serde_json::from_str("{}").expect("空 JSON 也应该能加载");
+        assert_eq!(empty.mixed_port, 7890);
+        assert_eq!(empty.dns.remote, "https://1.1.1.1/dns-query");
+
+        let rule: RouteRule = serde_json::from_str(r#"{"domains":["geosite:cn"]}"#).unwrap();
+        assert_eq!(rule.action, RouteAction::Proxy);
+        assert!(rule.enabled);
     }
 }
