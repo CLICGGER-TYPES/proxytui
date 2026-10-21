@@ -441,6 +441,8 @@ fn daemon() -> Result<()> {
         }
     };
     let run_dir = cache_dir().join("run");
+    // 上次 daemon 被 SIGKILL 时可能留下孤儿 core，先清掉再启动
+    pt_app::Supervisor::cleanup_stale(&run_dir);
     let spec = pt_app::CoreSpec::detect(settings.core)?;
     let mut sup = pt_app::Supervisor::new(spec, &run_dir);
     if settings.core == pt_core::settings::CoreKind::Xray {

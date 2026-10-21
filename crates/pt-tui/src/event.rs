@@ -265,6 +265,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Esc => {
                 // 分层返回：字段 -> 分类 -> 关闭设置
                 if app.settings_category_focus {
+                    app.save_settings_pos();
                     app.mode = Mode::Normal;
                 } else {
                     app.settings_category_focus = true;
@@ -431,6 +432,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             app.input_kind = InputKind::GroupName;
             app.input.clear();
         }
+        KeyCode::Char('r') if !groups_focus => app.open_routing_direct(),
         KeyCode::Char('r') if groups_focus => {
             app.group_op = Some(GroupOp::Rename);
             app.mode = Mode::Input;

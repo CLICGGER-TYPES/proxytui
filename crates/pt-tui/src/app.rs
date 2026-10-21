@@ -583,12 +583,31 @@ impl App {
         if db_was_empty {
             app.alert = Some("数据库为空已重建，原数据不可恢复".into());
         }
-        // 首启最常见的中断：端口被别的代理占着，直接给可执行的提示。
+        // 首启最常见的中断：端口被别的代理占着。自动临时换一个空闲端口，
+        // 但只在本次会话生效，避免悄悄改用户配置。
+        fn free_port_near(preferred: u16) -> Option<u16> {
+            for p in preferred.saturating_add(1)..=preferred.saturating_add(50) {
+                if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+                    return Some(p);
+                }
+            }
+            (20000..25000).find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
+        }
         if std::net::TcpListener::bind(("127.0.0.1", app.settings.mixed_port)).is_err() {
-            app.alert = Some(format!(
-                "端口 {} 已被占用：连接前改“网络 → 混合端口”",
-                app.settings.mixed_port
-            ));
+            let old = app.settings.mixed_port;
+            if let Some(new) = free_port_near(old) {
+                app.settings.mixed_port = new;
+                app.alert = Some(format!(
+                    "混合端口 {old} 被占用，本次改用 {new}（可在 网络→混合端口 固定）"
+                ));
+            } else {
+                app.alert = Some(format!("端口 {old} 被占用且找不到空闲端口"));
+            }
+        }
+        if std::net::TcpListener::bind(("127.0.0.1", app.settings.api_port)).is_err() {
+            if let Some(new) = free_port_near(app.settings.api_port) {
+                app.settings.api_port = new;
+            }
         }
         app.ensure_selectable();
         if let Some(e) = ruleset_error {
@@ -2036,10 +2055,30 @@ impl App {
     }
 
     pub fn open_settings(&mut self) {
+        // 恢复上次停留的分类/条目
+        if let Ok(Some(pos)) = self.store.meta_get("settings_pos") {
+            if let Some((cat, cur)) = pos.split_once(':') {
+                if let (Ok(cat), Ok(cur)) = (cat.parse::<usize>(), cur.parse::<usize>()) {
+                    if cat < SettingsCategory::ALL.len() {
+                        self.settings_category = cat;
+                        self.settings_cursor = cur;
+                    }
+                }
+            }
+        }
         self.settings_category = self.settings_category.min(SettingsCategory::ALL.len() - 1);
-        self.settings_cursor = 0;
+        self.settings_cursor = self
+            .settings_cursor
+            .min(self.current_fields().len().saturating_sub(1));
         self.settings_category_focus = true;
         self.mode = Mode::Settings;
+    }
+
+    pub fn save_settings_pos(&self) {
+        let _ = self.store.meta_set(
+            "settings_pos",
+            &format!("{}:{}", self.settings_category, self.settings_cursor),
+        );
     }
 
     fn current_category(&self) -> SettingsCategory {
@@ -3083,6 +3122,12 @@ impl App {
         self.profile_cursor = next;
         self.save_settings();
         self.set_status(format!("已删除方案: {}", removed.name));
+    }
+
+    /// 节点页 r：直接进入路由规则页，不用再钻设置层级。
+    pub fn open_routing_direct(&mut self) {
+        self.routing_cursor = 0;
+        self.mode = Mode::Routing;
     }
 
     /// 打开内置预设列表（路由页 n）。
