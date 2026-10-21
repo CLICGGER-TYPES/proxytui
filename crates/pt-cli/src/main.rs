@@ -52,7 +52,11 @@ enum Cmd {
     /// 从备份恢复数据库（需重启 TUI）
     Restore { path: String },
     /// 导出节点分享链接
-    Export,
+    Export {
+        /// 以 base64 输出（v2rayN 的订阅内容格式）
+        #[arg(long)]
+        base64: bool,
+    },
     /// 更新 Xray geo 文件和 sing-box 规则集
     GeoUpdate {
         /// 仅在上游有更新时下载（不强制重下）
@@ -120,7 +124,7 @@ fn main() -> Result<()> {
         Cmd::Speed { node, core } => speed(&node, core.as_deref()),
         Cmd::Backup { path } => backup(&path),
         Cmd::Restore { path } => restore(&path),
-        Cmd::Export => export(),
+        Cmd::Export { base64 } => export(base64),
         Cmd::GeoUpdate { if_needed } => geo_update(if_needed),
         Cmd::CoreCheck => core_check(),
         Cmd::CoreUpdate { core, force } => core_update(core.as_deref(), force),
@@ -374,18 +378,31 @@ fn restore(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn export() -> Result<()> {
+fn export(base64: bool) -> Result<()> {
     let store = open_store()?;
     let nodes = store.nodes()?;
     let mut missing = 0;
+    let mut links: Vec<String> = Vec::new();
     for n in nodes {
         if n.info {
             continue;
         }
         if let Some(link) = n.raw_link.as_deref().filter(|s| !s.is_empty()) {
-            println!("{link}");
+            links.push(link.to_string());
         } else {
             missing += 1;
+        }
+    }
+    if base64 {
+        use base64::Engine;
+        let joined = links.join("\n");
+        println!(
+            "{}",
+            base64::engine::general_purpose::STANDARD.encode(joined.as_bytes())
+        );
+    } else {
+        for link in &links {
+            println!("{link}");
         }
     }
     eprintln!("没有原始分享链接的节点: {missing}");

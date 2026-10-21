@@ -56,6 +56,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 } else if app.input_kind == InputKind::RuleField {
                     app.input.clear();
                     app.mode = Mode::RuleEdit;
+                } else if app.input_kind == InputKind::ProfileName {
+                    app.input.clear();
+                    app.mode = Mode::Routing;
                 } else if app.input_kind == InputKind::SettingSearch {
                     app.input.clear();
                     app.mode = Mode::Settings;
@@ -82,6 +85,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                         app.search = text;
                         app.selected = 0;
                         app.rebuild_visible();
+                    }
+                    InputKind::ProfileName => {
+                        app.mode = Mode::Routing;
+                        app.apply_profile_name(&text);
                     }
                     InputKind::SettingSearch => {
                         app.mode = Mode::Settings;
@@ -175,6 +182,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     if app.mode == Mode::Share {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => app.mode = Mode::Normal,
+            KeyCode::Char('y') | KeyCode::Char('Y') => app.copy_share_link(),
             _ => {}
         }
         return;
@@ -233,6 +241,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Char('E') => app.routing_edit_json(),
             KeyCode::Char('c') => app.toggle_cn_direct(),
             KeyCode::Char('b') => app.toggle_block_ads(),
+            KeyCode::Char('p') => app.open_profile_pick(),
             KeyCode::Char('n') => app.open_preset_pick(),
             KeyCode::Char('N') => app.routing_new(),
             KeyCode::Char('d') => app.routing_delete(),
@@ -293,6 +302,19 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.mode == Mode::ProfilePick {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => app.profile_cancel(),
+            KeyCode::Char('j') | KeyCode::Down => app.profile_move(1),
+            KeyCode::Char('k') | KeyCode::Up => app.profile_move(-1),
+            KeyCode::Enter => app.profile_apply(),
+            KeyCode::Char('n') => app.profile_new(),
+            KeyCode::Char('d') => app.profile_delete(),
+            _ => {}
+        }
+        return;
+    }
+
     if app.mode == Mode::PresetPick {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => app.preset_cancel(),
@@ -339,6 +361,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('s') => app.disconnect(),
         KeyCode::Char('C') => app.cycle_core(),
+        KeyCode::Char('R') if groups_focus => app.gen_region_groups(),
         KeyCode::Char('R') => app.restart_core(),
         KeyCode::Tab => {
             app.focus = match app.focus {
@@ -405,6 +428,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('p') if !groups_focus => app.tcping_selected(),
         KeyCode::Char('P') if !groups_focus => app.tcping_all(),
         KeyCode::Char('D') if !groups_focus => app.dedupe_action(),
+        KeyCode::Char('X') if !groups_focus => app.cleanup_invalid(),
         KeyCode::Char('t') if !groups_focus => app.test_selected(),
         KeyCode::Char('T') if !groups_focus => app.test_all(),
         KeyCode::Char('S') if !groups_focus => app.speed_test_selected(),

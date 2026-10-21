@@ -76,6 +76,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Share => draw_share(frame, app, area),
         Mode::ChainPick => draw_chain_pick(frame, app, area),
         Mode::PresetPick => draw_preset_pick(frame, app, area),
+        Mode::ProfilePick => draw_profile_pick(frame, app, area),
         Mode::PickGroup => draw_pick_group(frame, app, area),
         Mode::Normal => {}
     }
@@ -413,7 +414,10 @@ fn draw_nodes(frame: &mut Frame, app: &mut App, area: Rect) {
                 .unwrap_or_else(|| "--".into());
             let row = Row::new(vec![
                 Cell::from(Span::styled(marker, marker_style)),
-                Cell::from(Span::styled(display_name(&n.name), name_style)),
+                Cell::from(Span::styled(
+                    truncate_display(&display_name(&n.name), name_width),
+                    name_style,
+                )),
                 Cell::from(Span::styled(
                     n.protocol.scheme().to_uppercase(),
                     Style::default().fg(protocol_color(n.protocol)),
@@ -610,6 +614,12 @@ fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
             );
         }
     }
+    if let Some((up, down)) = app.today_node.get(&n.id) {
+        kv(
+            "今日流量",
+            format!("↑{}  ↓{}", fmt_bytes(*up), fmt_bytes(*down)),
+        );
+    }
     if let Some((up, down)) = app.history_node.get(&n.id) {
         kv(
             "累计流量",
@@ -731,6 +741,16 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             &[("j/k", "选择"), ("Enter", "添加预设"), ("Esc", "返回")],
             "",
         ),
+        Mode::ProfilePick => (
+            &[
+                ("j/k", "选择"),
+                ("Enter", "切换"),
+                ("n", "新建"),
+                ("d", "删除"),
+                ("Esc", "返回"),
+            ],
+            "",
+        ),
         Mode::SubEdit => (
             &[
                 ("j/k", "选择"),
@@ -743,6 +763,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Mode::Routing => (
             &[
                 ("j/k", "选择"),
+                ("p", "方案"),
                 ("n", "预设"),
                 ("N", "新建"),
                 ("e", "编辑"),
@@ -862,6 +883,7 @@ fn draw_input(frame: &mut Frame, app: &App) {
         ),
         InputKind::Search => (" 搜索 ", "节点名称或服务器关键字"),
         InputKind::SettingSearch => (" 搜索设置项 ", "例如 端口 / DNS / 内核 / 更新"),
+        InputKind::ProfileName => (" 路由方案名称 ", "例如 工作 / 游戏 / 全局"),
         InputKind::GroupName => (
             match app.group_op {
                 Some(GroupOp::Create) => " 新建分组 ",
@@ -1089,13 +1111,14 @@ fn draw_routing(frame: &mut Frame, app: &App, area: Rect) {
             ),
             Span::styled(
                 format!(
-                    "({}) · {} · 绕过大陆{} · 广告拦截{} ",
+                    "({}) · {} · 方案 {} · 绕过大陆{} · 广告拦截{} ",
                     app.settings.routing.rules.len(),
                     match app.settings.mode {
                         pt_core::settings::RouteMode::Rule => "规则",
                         pt_core::settings::RouteMode::Global => "全局",
                         pt_core::settings::RouteMode::Direct => "直连",
                     },
+                    app.active_routing_name(),
                     if app.settings.routing.cn_direct { "开" } else { "关" },
                     if app.settings.routing.block_ads { "开" } else { "关" }
                 ),
@@ -1269,6 +1292,48 @@ fn draw_preset_pick(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_stateful_widget(list, area, &mut state);
 }
 
+fn draw_profile_pick(frame: &mut Frame, app: &App, area: Rect) {
+    let height = area.height.saturating_sub(4).clamp(8, 20);
+    let area = centered(72, height, area);
+    let items: Vec<ListItem> = app
+        .settings
+        .routing_profiles
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let active = i == app.settings.active_routing;
+            ListItem::new(Line::from(vec![
+                Span::styled(if active { "● " } else { "  " }, Style::default().fg(ACCENT)),
+                Span::styled(p.name.clone(), Style::default().fg(TEXT)),
+                Span::styled(
+                    format!("  {} 条规则", p.routing.rules.len()),
+                    Style::default().fg(MUTED),
+                ),
+            ]))
+        })
+        .collect();
+    frame.render_widget(Clear, area);
+    fill(area, frame);
+    let list = List::new(items)
+        .block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title(Line::from(vec![
+                    Span::styled(
+                        " 路由方案 ",
+                        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled("Enter 切换 · n 新建 · d 删除 · Esc 返回 ", Style::default().fg(MUTED)),
+                ]))
+                .border_style(Style::default().fg(ACCENT))
+                .padding(Padding::horizontal(1)),
+        )
+        .highlight_style(Style::default().bg(SURFACE2))
+        .highlight_symbol("▸ ");
+    let mut state = ListState::default().with_selected(Some(app.profile_cursor));
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
 fn draw_share(frame: &mut Frame, app: &App, area: Rect) {
     let code = match QrCode::new(app.share_link.as_bytes()) {
         Ok(c) => c,
@@ -1324,7 +1389,10 @@ fn draw_share(frame: &mut Frame, app: &App, area: Rect) {
             text.push(Line::from(Span::styled(chunk, Style::default().fg(TEXT))));
         }
         text.push(Line::from(""));
-        text.push(Line::from(Span::styled("Esc 关闭", Style::default().fg(BORDER))));
+        text.push(Line::from(Span::styled(
+            "y 复制（OSC52）   Esc 关闭",
+            Style::default().fg(BORDER),
+        )));
         frame.render_widget(Clear, popup);
         fill(popup, frame);
         frame.render_widget(
@@ -1343,11 +1411,11 @@ fn draw_share(frame: &mut Frame, app: &App, area: Rect) {
     let popup = centered(popup_w, height, area);
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "手机扫码导入",
+        "手机扫码导入 · y 复制链接",
         Style::default().fg(MUTED),
     )));
     lines.push(Line::from(Span::styled(
-        "Esc 关闭",
+        "y 复制（OSC52）   Esc 关闭",
         Style::default().fg(BORDER),
     )));
 
@@ -1982,7 +2050,6 @@ fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
                 "完整配置".into(),
                 vec![Span::styled("Enter 用 $EDITOR 打开", Style::default().fg(BORDER))],
             ),
-            Dns => ("DNS".into(), vec![]),
         })
         .collect();
 
@@ -2135,6 +2202,7 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         key("A", "全选 / 取消全选当前分组"),
         key("J / K", "原序模式下下移/上移节点（持久化）"),
         key("D", "按协议/地址/端口/凭据去重"),
+        key("X", "清理本次测速失败的节点"),
         key("S", "下载测速（MB/s）"),
         key("c", "连接列表（d 关闭选中连接）"),
         key("Q", "显示节点分享二维码"),
@@ -2159,6 +2227,7 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         Line::from(""),
         section("路由页（设置页 → 自定义规则）"),
         key("j / k / g / G", "选择规则"),
+        key("p", "切换路由方案（多套方案，n 新建 / d 删除）"),
         key("n", "从内置预设添加（大陆直连/广告拦截/苹果/微软/电报/OpenAI…）"),
         key("N / e", "新建空白规则 / 编辑规则（表单）"),
         key("E", "用 JSON 编辑规则"),

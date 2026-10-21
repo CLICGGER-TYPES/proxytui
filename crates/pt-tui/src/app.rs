@@ -58,6 +58,7 @@ pub enum Mode {
     Share,
     ChainPick,
     PresetPick,
+    ProfilePick,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +66,7 @@ pub enum InputKind {
     Import,
     Search,
     SettingSearch,
+    ProfileName,
     GroupName,
     SettingValue,
     SubField,
@@ -303,11 +305,14 @@ pub struct App {
     pub node_traffic: HashMap<Uuid, (u64, u64)>,
     pub sub_traffic: HashMap<Uuid, (u64, u64)>,
     pub history_node: HashMap<Uuid, (u64, u64)>,
+    /// 今日流量（按 UTC 日期统计，与 traffic_stats.day 一致）
+    pub today_node: HashMap<Uuid, (u64, u64)>,
     pub history_sub: HashMap<Uuid, (u64, u64)>,
     pub share_link: String,
     pub chain_target: usize,
     pub chain_cursor: usize,
     pub preset_cursor: usize,
+    pub profile_cursor: usize,
     geo_dir: PathBuf,
     geo_rx: Option<mpsc::Receiver<std::result::Result<String, String>>>,
     geo_inflight: bool,
@@ -353,6 +358,8 @@ impl App {
         let db_was_empty = db_path.metadata().map(|m| m.len() == 0).unwrap_or(false);
         let store = Store::open(&db_path)?;
         let history_node = store.traffic_node_totals().unwrap_or_default();
+        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let today_node = store.traffic_by_day(&today).unwrap_or_default();
         let history_sub = store.traffic_sub_totals().unwrap_or_default();
         let mut settings = store.settings()?;
         let nodes = store.nodes()?;
@@ -463,11 +470,13 @@ impl App {
             node_traffic: HashMap::new(),
             sub_traffic: HashMap::new(),
             history_node: HashMap::new(),
+            today_node: HashMap::new(),
             history_sub: HashMap::new(),
             share_link: String::new(),
             chain_target: 0,
             chain_cursor: 0,
             preset_cursor: 0,
+            profile_cursor: 0,
             geo_dir: geo_dir.clone(),
             geo_rx: None,
             geo_inflight: false,
@@ -496,7 +505,9 @@ impl App {
             core_rx: None,
             core_busy: false,
         };
+        app.ensure_routing_profiles();
         app.history_node = history_node;
+        app.today_node = today_node;
         app.history_sub = history_sub;
         // 启动时恢复手工排序（J/K 调整过的顺序）
         app.apply_saved_order();
@@ -1335,6 +1346,88 @@ impl App {
         }
     }
 
+    /// 按节点名里的地区关键词自动生成/更新手动分组（v2rayN 的地区分组）。
+    pub fn gen_region_groups(&mut self) {
+        const REGIONS: &[(&str, &[&str])] = &[
+            ("香港", &["香港", "hk", "hong kong", "hongkong"]),
+            ("台湾", &["台湾", "tw", "taiwan"]),
+            ("日本", &["日本", "jp", "japan", "tokyo", "osaka"]),
+            ("新加坡", &["新加坡", "sg", "singapore"]),
+            ("美国", &["美国", "us", "usa", "united states", "los angeles", "seattle"]),
+            ("韩国", &["韩国", "kr", "korea", "seoul"]),
+            ("英国", &["英国", "uk", "united kingdom", "london"]),
+            ("德国", &["德国", "de", "germany", "frankfurt"]),
+            ("法国", &["法国", "fr", "france", "paris"]),
+            ("荷兰", &["荷兰", "nl", "netherlands", "amsterdam"]),
+            ("俄罗斯", &["俄罗斯", "ru", "russia", "moscow"]),
+            ("加拿大", &["加拿大", "ca", "canada", "toronto"]),
+            ("澳大利亚", &["澳大利亚", "au", "australia", "sydney"]),
+            ("印度", &["印度", "in", "india", "mumbai"]),
+        ];
+
+        fn hit(name: &str, key: &str) -> bool {
+            if key.is_ascii() && key.len() <= 2 {
+                // 短代码按词边界匹配，避免 "us" 命中 "plus"
+                name.split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|w| w == key)
+            } else {
+                name.contains(key)
+            }
+        }
+
+        let mut buckets: Vec<(&str, Vec<Uuid>)> = Vec::new();
+        for node in &self.nodes {
+            if node.info {
+                continue;
+            }
+            let lname = node.name.to_lowercase();
+            if let Some((region, _)) = REGIONS
+                .iter()
+                .find(|(_, keys)| keys.iter().any(|k| hit(&lname, k)))
+            {
+                match buckets.iter_mut().find(|(r, _)| r == region) {
+                    Some((_, ids)) => ids.push(node.id),
+                    None => buckets.push((region, vec![node.id])),
+                }
+            }
+        }
+        if buckets.is_empty() {
+            self.set_error("没有节点名匹配到地区关键词");
+            return;
+        }
+
+        let mut created = 0usize;
+        let mut updated = 0usize;
+        for (region, ids) in buckets {
+            if let Some(g) = self
+                .manual_groups
+                .iter_mut()
+                .find(|g| g.kind == GroupKind::Manual && g.name == region)
+            {
+                for id in ids {
+                    if !g.node_ids.contains(&id) {
+                        g.node_ids.push(id);
+                    }
+                }
+                let _ = self.store.upsert_group(g);
+                updated += 1;
+            } else {
+                let g = Group {
+                    id: Uuid::new_v4(),
+                    name: region.to_string(),
+                    kind: GroupKind::Manual,
+                    node_ids: ids,
+                    auto: None,
+                    memo: String::new(),
+                };
+                let _ = self.store.upsert_group(&g);
+                created += 1;
+            }
+        }
+        let _ = self.reload();
+        self.set_status(format!("地区分组: 新建 {created} 个，更新 {updated} 个"));
+    }
+
     pub fn start_move(&mut self) {
         let Some(node) = self.selected_node().cloned() else {
             return;
@@ -2028,6 +2121,34 @@ impl App {
             .unwrap_or(SettingsField::Core)
     }
 
+    /// 通过 OSC52 把分享链接写进终端剪贴板（支持该转义的终端/SSH 客户端）。
+    pub fn copy_share_link(&mut self) {
+        use base64::Engine;
+        use std::io::Write;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(self.share_link.as_bytes());
+        let mut out = std::io::stdout();
+        let _ = out.write_all(format!("\x1b]52;c;{encoded}\x07").as_bytes());
+        let _ = out.flush();
+        self.set_status("分享链接已复制（OSC52）");
+    }
+
+    /// 清理本次测速失败的节点（v2rayN 的“删除无效结果”）。
+    pub fn cleanup_invalid(&mut self) {
+        let ids: Vec<Uuid> = self
+            .latency
+            .iter()
+            .filter(|(_, v)| v.is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        if ids.is_empty() {
+            self.set_status("没有测速失败的节点");
+            return;
+        }
+        self.pending_batch = ids;
+        self.pending_delete = None;
+        self.mode = Mode::Confirm;
+    }
+
     pub fn open_share(&mut self) {
         let Some(node) = self.selected_node() else {
             return;
@@ -2537,6 +2658,127 @@ impl App {
                 if enabled { "已启用" } else { "已禁用" }
             ));
         }
+    }
+
+    /// 保证至少有一个路由方案，并把当前 routing 视为激活方案。
+    fn ensure_routing_profiles(&mut self) {
+        if self.settings.routing_profiles.is_empty() {
+            self.settings.routing_profiles.push(pt_core::settings::RoutingProfile {
+                name: "默认".into(),
+                routing: self.settings.routing.clone(),
+            });
+            self.settings.active_routing = 0;
+            self.store.save_settings(&self.settings).ok();
+        } else {
+            let idx = self
+                .settings
+                .active_routing
+                .min(self.settings.routing_profiles.len() - 1);
+            self.settings.active_routing = idx;
+            self.settings.routing = self.settings.routing_profiles[idx].routing.clone();
+        }
+    }
+
+    pub fn active_routing_name(&self) -> String {
+        self.settings
+            .routing_profiles
+            .get(self.settings.active_routing)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "默认".into())
+    }
+
+    pub fn open_profile_pick(&mut self) {
+        self.profile_cursor = self.settings.active_routing;
+        self.mode = Mode::ProfilePick;
+    }
+
+    pub fn profile_move(&mut self, delta: isize) {
+        let len = self.settings.routing_profiles.len();
+        if len == 0 {
+            return;
+        }
+        let next = self.profile_cursor as isize + delta;
+        self.profile_cursor = next.clamp(0, len as isize - 1) as usize;
+    }
+
+    pub fn profile_cancel(&mut self) {
+        self.mode = Mode::Routing;
+    }
+
+    /// 切换方案：先把当前 routing 写回旧方案，再加载新方案。
+    pub fn profile_apply(&mut self) {
+        let idx = self.profile_cursor;
+        if idx >= self.settings.routing_profiles.len() {
+            self.mode = Mode::Routing;
+            return;
+        }
+        let active = self.settings.active_routing;
+        if let Some(slot) = self.settings.routing_profiles.get_mut(active) {
+            slot.routing = self.settings.routing.clone();
+        }
+        self.settings.active_routing = idx;
+        self.settings.routing = self.settings.routing_profiles[idx].routing.clone();
+        self.save_settings();
+        self.mode = Mode::Routing;
+        self.set_status(format!(
+            "已切换到路由方案: {}",
+            self.settings.routing_profiles[idx].name
+        ));
+    }
+
+    /// 新建方案（复制当前设置），随后跳出输入框改名。
+    pub fn profile_new(&mut self) {
+        let active = self.settings.active_routing;
+        if let Some(slot) = self.settings.routing_profiles.get_mut(active) {
+            slot.routing = self.settings.routing.clone();
+        }
+        let default = format!("方案 {}", self.settings.routing_profiles.len() + 1);
+        self.settings.routing_profiles.push(pt_core::settings::RoutingProfile {
+            name: default.clone(),
+            routing: self.settings.routing.clone(),
+        });
+        self.settings.active_routing = self.settings.routing_profiles.len() - 1;
+        self.save_settings();
+        self.mode = Mode::Input;
+        self.input_kind = InputKind::ProfileName;
+        self.input = default;
+        self.input_from_end = 0;
+        self.input_replace = true;
+    }
+
+    pub fn apply_profile_name(&mut self, text: &str) {
+        let name = text.trim();
+        if name.is_empty() {
+            self.set_error("方案名不能为空");
+            self.mode = Mode::Routing;
+            return;
+        }
+        if let Some(slot) = self
+            .settings
+            .routing_profiles
+            .get_mut(self.settings.active_routing)
+        {
+            slot.name = name.to_string();
+        }
+        self.save_settings();
+        self.mode = Mode::Routing;
+        self.set_status(format!("路由方案已重命名为: {name}"));
+    }
+
+    /// 删除当前方案（至少保留一个）。
+    pub fn profile_delete(&mut self) {
+        if self.settings.routing_profiles.len() <= 1 {
+            self.set_error("至少保留一个路由方案");
+            return;
+        }
+        let idx = self.settings.active_routing;
+        let removed = self.settings.routing_profiles.remove(idx);
+        let next = idx.min(self.settings.routing_profiles.len() - 1);
+        self.settings.active_routing = next;
+        self.settings.routing = self.settings.routing_profiles[next].routing.clone();
+        self.profile_cursor = next;
+        self.save_settings();
+        self.set_status(format!("已删除方案: {}", removed.name));
     }
 
     /// 打开内置预设列表（路由页 n）。
@@ -3593,6 +3835,9 @@ impl App {
                         let hn = self.history_node.entry(node).or_insert((0, 0));
                         hn.0 += du;
                         hn.1 += dd;
+                        let td = self.today_node.entry(node).or_insert((0, 0));
+                        td.0 += du;
+                        td.1 += dd;
                         if let Some(sid) = sub_id {
                             let hs = self.history_sub.entry(sid).or_insert((0, 0));
                             hs.0 += du;

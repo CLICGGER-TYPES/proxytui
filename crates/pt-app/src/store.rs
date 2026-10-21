@@ -347,6 +347,31 @@ impl Store {
         Ok(())
     }
 
+    /// 指定日期（UTC，YYYY-MM-DD）每节点流量
+    pub fn traffic_by_day(
+        &self,
+        day: &str,
+    ) -> Result<std::collections::HashMap<Uuid, (u64, u64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT node_id, up, down FROM traffic_stats WHERE day = ?1")?;
+        let rows = stmt.query_map(params![day], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (id, up, down) = row?;
+            if let Ok(id) = Uuid::parse_str(&id) {
+                out.insert(id, (up.max(0) as u64, down.max(0) as u64));
+            }
+        }
+        Ok(out)
+    }
+
     pub fn traffic_node_totals(&self) -> Result<std::collections::HashMap<Uuid, (u64, u64)>> {
         let mut stmt = self
             .conn

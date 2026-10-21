@@ -184,6 +184,14 @@ pub fn default_route_rules() -> Vec<RouteRule> {
     }]
 }
 
+/// 一套命名路由方案；`Settings::routing` 始终是当前方案的内容。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RoutingProfile {
+    pub name: String,
+    pub routing: RoutingSettings,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DnsSettings {
@@ -241,6 +249,11 @@ pub struct Settings {
     pub dns: DnsSettings,
     #[serde(default)]
     pub routing: RoutingSettings,
+    /// 路由方案列表；`routing` 是当前激活方案
+    #[serde(default)]
+    pub routing_profiles: Vec<RoutingProfile>,
+    #[serde(default)]
+    pub active_routing: usize,
     #[serde(default)]
     pub connect_strategy: ConnectStrategy,
     /// TUI 启动时自动恢复上次节点
@@ -304,6 +317,8 @@ impl Default for Settings {
             tun: TunSettings::default(),
             dns: DnsSettings::default(),
             routing: RoutingSettings::default(),
+            routing_profiles: Vec::new(),
+            active_routing: 0,
             connect_strategy: ConnectStrategy::Manual,
             auto_connect: true,
             chain_prev: None,
