@@ -553,7 +553,7 @@ fn import_v2rayn(path: &str) -> Result<()> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .with_context(|| format!("打开 v2rayN 数据库失败: {path}"))?;
-    let mut store = open_store()?;
+    let store = open_store()?;
 
     let cols = |table: &str| -> Vec<String> {
         let mut stmt = match conn.prepare(&format!("PRAGMA table_info({table})")) {
