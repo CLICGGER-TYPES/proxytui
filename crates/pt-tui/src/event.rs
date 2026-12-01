@@ -169,6 +169,13 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => app.confirm_delete(),
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => app.cancel_confirm(),
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => {
+                app.confirm_move_choice(-1)
+            }
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => {
+                app.confirm_move_choice(1)
+            }
+            KeyCode::Enter => app.confirm_enter(),
             _ => {}
         }
         return;
@@ -367,7 +374,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('q') => {
             if app.running {
                 app.pending_quit = true;
-                app.mode = Mode::Confirm;
+                app.begin_confirm();
             } else {
                 app.should_quit = true;
             }

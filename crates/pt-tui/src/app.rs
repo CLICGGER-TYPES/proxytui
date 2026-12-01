@@ -298,6 +298,8 @@ pub struct App {
     /// 从哪个模式进入路由页，Esc 时返回原处（节点页 r 直达 / 设置页进入）
     pub routing_return: Mode,
     pending_auto_connect: Option<Uuid>,
+    /// 确认框当前选中项：0=确认，1=取消
+    pub confirm_choice: usize,
     pub pending_rule_delete: Option<usize>,
     pub pending_quit: bool,
     /// 待确认删除的重复节点（按指纹去重时收集）
@@ -469,6 +471,7 @@ impl App {
             routing_cursor: 0,
             routing_return: Mode::Settings,
             pending_auto_connect: None,
+            confirm_choice: 0,
             pending_rule_delete: None,
             pending_quit: false,
             pending_dedupe: Vec::new(),
@@ -1228,17 +1231,41 @@ impl App {
         ));
     }
 
+    /// 导入后把节点加入当前手动分组（在分组内导入时不再落回“全部”）。
+    fn add_imported_to_current_group(&mut self, ids: &[Uuid]) {
+        if ids.is_empty() {
+            return;
+        }
+        let GroupFilter::Manual(gid) = self.group_filter else {
+            return;
+        };
+        let Some(group) = self.manual_groups.iter_mut().find(|g| g.id == gid) else {
+            return;
+        };
+        for id in ids {
+            if !group.node_ids.contains(id) {
+                group.node_ids.push(*id);
+            }
+        }
+        let _ = self.store.upsert_group(group);
+        let _ = self.reload();
+    }
+
     fn import_links(&mut self, text: &str) {
         match parse_link(text) {
             Ok(nodes) => {
                 let count = nodes.len();
+                let mut ids = Vec::with_capacity(count);
                 for n in nodes {
+                    let id = n.id;
                     if let Err(e) = self.store.upsert_node(&n) {
                         self.set_error(format!("保存节点失败: {e}"));
                         return;
                     }
+                    ids.push(id);
                 }
                 let _ = self.reload();
+                self.add_imported_to_current_group(&ids);
                 self.set_status(format!("已导入 {count} 个节点"));
             }
             Err(e) => {
@@ -1247,10 +1274,13 @@ impl App {
                 if report.nodes.is_empty() {
                     self.set_error(format!("导入失败: {e}"));
                 } else {
+                    let mut ids = Vec::with_capacity(report.nodes.len());
                     for n in &report.nodes {
                         let _ = self.store.upsert_node(n);
+                        ids.push(n.id);
                     }
                     let _ = self.reload();
+                    self.add_imported_to_current_group(&ids);
                     self.set_status(format!(
                         "已导入 {} 个节点，{} 行失败",
                         report.nodes.len(),
@@ -1276,6 +1306,18 @@ impl App {
         match self.refresh_subscription(&sub) {
             Ok(stats) => {
                 let _ = self.reload();
+                let ids: Vec<Uuid> = self
+                    .nodes
+                    .iter()
+                    .filter(|n| {
+                        matches!(
+                            &n.source,
+                            pt_core::NodeSource::Subscription { sub_id, .. } if *sub_id == sub.id
+                        )
+                    })
+                    .map(|n| n.id)
+                    .collect();
+                self.add_imported_to_current_group(&ids);
                 self.set_status(format!(
                     "订阅已更新: +{} ~{} 保留{} -{}",
                     stats.added, stats.updated, stats.preserved, stats.removed
@@ -1613,7 +1655,7 @@ impl App {
                 self.pending_group_delete = Some(filter);
                 self.pending_delete = None;
                 let _ = id;
-                self.mode = Mode::Confirm;
+                self.open_confirm();
             }
         }
     }
@@ -1716,14 +1758,36 @@ impl App {
         if !marked.is_empty() {
             self.pending_batch = marked.into_iter().map(|n| n.id).collect();
             self.pending_delete = None;
-            self.mode = Mode::Confirm;
+            self.open_confirm();
             return;
         }
         let Some(node) = self.selected_node().cloned() else {
             return;
         };
         self.pending_delete = Some(node.id);
+        self.open_confirm();
+    }
+
+    /// 打开确认框并重置选中项（每次都从“确认”开始）。
+    pub fn begin_confirm(&mut self) {
+        self.confirm_choice = 0;
         self.mode = Mode::Confirm;
+    }
+
+    fn open_confirm(&mut self) {
+        self.begin_confirm();
+    }
+
+    pub fn confirm_move_choice(&mut self, delta: isize) {
+        self.confirm_choice = ((self.confirm_choice as isize + delta).rem_euclid(2)) as usize;
+    }
+
+    pub fn confirm_enter(&mut self) {
+        if self.confirm_choice == 0 {
+            self.confirm_delete();
+        } else {
+            self.cancel_confirm();
+        }
     }
 
     pub fn confirm_delete(&mut self) {
@@ -2301,7 +2365,7 @@ impl App {
         }
         self.pending_batch = ids;
         self.pending_delete = None;
-        self.mode = Mode::Confirm;
+        self.open_confirm();
     }
 
     pub fn open_share(&mut self) {
@@ -3320,7 +3384,7 @@ impl App {
     pub fn routing_delete(&mut self) {
         if self.routing_cursor < self.settings.routing.rules.len() {
             self.pending_rule_delete = Some(self.routing_cursor);
-            self.mode = Mode::Confirm;
+            self.open_confirm();
         }
     }
 
@@ -3678,7 +3742,7 @@ impl App {
             self.set_error("订阅信息条目不能测速");
             return;
         }
-        let settings = self.settings.clone();
+        let settings = self.test_settings();
         let core = self.core_for_node(&node);
         let (tx, rx) = mpsc::channel();
         self.speed_rx = Some(rx);
@@ -3792,7 +3856,7 @@ impl App {
         self.pending_delete = None;
         self.pending_group_delete = None;
         self.pending_rule_delete = None;
-        self.mode = Mode::Confirm;
+        self.open_confirm();
     }
 
     pub fn test_selected(&mut self) {
@@ -3830,11 +3894,18 @@ impl App {
         self.start_tests(nodes);
     }
 
+    /// 测速/下载测速用的配置：只保留出站与入站，去掉分流规则和 rule-set 依赖。
+    fn test_settings(&self) -> Settings {
+        let mut s = self.settings.clone();
+        s.routing.cn_direct = false;
+        s.routing.block_ads = false;
+        s.routing.rules.clear();
+        s.ruleset_dir.clear();
+        s.dns.fake_ip = false;
+        s
+    }
+
     fn start_tests(&mut self, nodes: Vec<Node>) {
-        if let Err(e) = self.ensure_rule_sets() {
-            self.set_error(format!("规则集下载失败: {e}"));
-            return;
-        }
         let nodes: Vec<Node> = nodes.into_iter().filter(|n| !n.info).collect();
         if nodes.is_empty() {
             self.set_error("没有可测速的节点");
@@ -3842,7 +3913,8 @@ impl App {
         }
         let total = nodes.len();
         let concurrency = self.settings.test_concurrency.clamp(1, 16).min(total);
-        let settings = self.settings.clone();
+        // 测速只需要代理出站：清掉分流规则，避免为规则集在按键线程里同步下载。
+        let settings = self.test_settings();
         let default_core = self.settings.core;
         let sub_cores: HashMap<Uuid, CoreKind> = self
             .subscriptions

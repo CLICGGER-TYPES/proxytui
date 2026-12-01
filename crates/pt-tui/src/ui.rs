@@ -917,7 +917,15 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ],
             "",
         ),
-        Mode::Confirm => (&[("y", "确认"), ("n", "取消")], ""),
+        Mode::Confirm => (
+            &[
+                ("←/→", "选择"),
+                ("Enter", "确认"),
+                ("y/n", "快捷"),
+                ("Esc", "取消"),
+            ],
+            "",
+        ),
         _ if app.focus == Focus::Groups => (
             &[
                 ("j/k", "移动"),
@@ -1215,7 +1223,12 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
             Line::from(""),
             Line::from(""),
             Line::from(vec![
-                Span::styled(" y ", Style::default().fg(BG).bg(RED)),
+                Span::styled(
+                    if app.confirm_choice == 0 { "▸ 确认 " } else { "  确认 " },
+                    Style::default()
+                        .fg(if app.confirm_choice == 0 { BG } else { MUTED })
+                        .bg(if app.confirm_choice == 0 { RED } else { SURFACE2 }),
+                ),
                 Span::styled(
                     if app.pending_quit {
                         " 退出    "
@@ -1228,8 +1241,13 @@ fn draw_confirm(frame: &mut Frame, app: &App, area: Rect) {
                     },
                     Style::default().fg(MUTED),
                 ),
-                Span::styled(" n ", Style::default().fg(BG).bg(SURFACE2)),
-                Span::styled(" 取消", Style::default().fg(MUTED)),
+                Span::styled(
+                    if app.confirm_choice == 1 { "▸ 取消 " } else { "  取消 " },
+                    Style::default()
+                        .fg(if app.confirm_choice == 1 { BG } else { MUTED })
+                        .bg(if app.confirm_choice == 1 { ACCENT } else { SURFACE2 }),
+                ),
+                Span::styled("   ←/→ 选择  Enter 确认", Style::default().fg(BORDER)),
             ]),
         ])
         .wrap(Wrap { trim: false })

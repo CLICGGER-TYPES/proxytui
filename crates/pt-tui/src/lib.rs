@@ -7,6 +7,8 @@ use app::App;
 use ratatui::crossterm::event as term_event;
 use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
 use std::io::Write;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// 即使循环里出错/提前返回，也保证退出 raw mode 和 alternate screen。
@@ -65,8 +67,18 @@ fn pick_editor() -> Option<String> {
 }
 
 fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
+    // SIGTERM/SIGHUP（终端关闭、systemd stop、kill）也要走正常退出路径，
+    // 否则 core 会变成孤儿继续占用端口。
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        let _ = ctrlc::set_handler(move || stop.store(true, Ordering::Relaxed));
+    }
     let mut last_mode = app.mode;
     loop {
+        if stop.load(Ordering::Relaxed) {
+            app.should_quit = true;
+        }
         // 弹窗开关时整屏清一次，彻底清掉宽字符残留
         if app.mode != last_mode {
             terminal.clear()?;
